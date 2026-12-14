@@ -33,6 +33,7 @@ from langchain.tools import tool
 
 from app.core.tools.event_tools import diagnose_event_certificate, get_user_events
 from app.core.utils.config import IGOT_API_HOST_URL, IGOT_KEY
+from app.core.utils.user_registration import USER_NOT_REGISTERED_STATUS, user_not_registered_result
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ def get_user_enrollments(email: str, status_filter: str | None = None) -> str:
         content = search_data.get("result", {}).get("response", {}).get("content", [])
 
         if not content:
-            return json.dumps({"error": "User not found.", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
+            return user_not_registered_result()
         user_id = content[0].get("id")
         if not user_id:
             return json.dumps({"error": "User found but user_id is empty.", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
@@ -256,6 +257,9 @@ def diagnose_certificate_receipt(course_id: str, email: str) -> str:
 
     Returns one `status` (plus course_name and primary_category — phrase your
     response using "course" or "program" wording based on primary_category):
+      "user_not_registered"  — no iGOT account exists for the user's email, so
+                                enrollment could not be checked at all. Not a
+                                "no enrollment" result. NO ticket.
       "not_enrolled"         — no enrollment record found. Close, no ticket.
       "not_started"          — enrollment status=0; guide the user to start it.
       "resources_pending"    — in progress with genuinely incomplete resources;
@@ -280,7 +284,7 @@ def diagnose_certificate_receipt(course_id: str, email: str) -> str:
         search_resp.raise_for_status()
         content = search_resp.json().get("result", {}).get("response", {}).get("content", [])
         if not content or not content[0].get("id"):
-            return json.dumps({"status": "error", "message": "User not found."})
+            return user_not_registered_result()
         user_id = content[0]["id"]
 
         enroll_url = f"{IGOT_API_HOST_URL}/api/course/private/v4/user/enrollment/list/{user_id}"
@@ -369,7 +373,16 @@ def get_user_details(email: str) -> str:
         data = response.json()
         content = data.get("result", {}).get("response", {}).get("content", [])
         if not content:
-            return json.dumps({"error": "User details not found.", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
+            # Keep the legacy "error" text (fetch_user_info / other prompts match on it) and
+            # add the explicit unregistered marker so content_related flows can reply
+            # "share your registered email" instead of escalating.
+            return json.dumps({
+                "error": "User details not found.",
+                "found": False,
+                "status": USER_NOT_REGISTERED_STATUS,
+                "user_registered": False,
+                "_spoc_replacements": {"{{USER_EMAIL}}": email},
+            })
 
         user = content[0]
 

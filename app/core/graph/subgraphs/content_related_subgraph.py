@@ -54,13 +54,14 @@ import json
 import logging
 
 from app.core.graph.state import TicketState
-from app.core.graph.subgraphs.base_subgraph import BaseSubgraph
+from app.core.graph.subgraphs.base_subgraph import BaseSubgraph, _plan_step
 from app.core.tools.certificate_tools import get_certificate_not_received_tools, get_user_details
 from app.core.tools.content_resource_tools import get_content_resource_tools
 from app.core.tools.course_progress_tools import get_course_progress_tools
 from app.core.tools.enrolment_tools import get_enrolment_tools
 from app.core.tools.event_tools import get_event_tools
 from app.core.tools.stub_tools import get_stub_tools
+from app.core.utils.constants import build_unregistered_content_email
 from app.core.utils.prompt_templates import (
     CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT,
     CERTIFICATE_NOT_RECEIVED_SYSTEM_PROMPT,
@@ -71,6 +72,7 @@ from app.core.utils.prompt_templates import (
     RATING_FEEDBACK_ISSUE_SYSTEM_PROMPT,
     STUB_SUBGRAPH_SYSTEM_PROMPT,
 )
+from app.core.utils.user_registration import any_user_not_registered
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +118,37 @@ class ContentRelatedSubgraph(BaseSubgraph):
         if tools_fn is None:
             return get_stub_tools()
         return tools_fn()
+
+    # ── Unregistered sender ──────────────────────────────────────────────────
+    # The enrollment tools resolve email -> user first. If that finds no account,
+    # enrollment could not be checked at all, so "no enrollment found" would be a
+    # false statement — ask for the registered email instead. Handled in code (not
+    # left to the LLM) so the wording is the fixed template every time.
+
+    def decide_node(self, state: TicketState) -> TicketState:
+        if not any_user_not_registered(state.get("tool_results")):
+            return super().decide_node(state)
+
+        tid = state.get("ticket_id", "unknown")
+        logger.info(f"[{self.CATEGORY}] decide: sender email not registered on iGOT — asking for registered email. ticket={tid}")
+        reason = "Sender email is not registered on iGOT; enrollment could not be verified. Asked user for registered email."
+        step = _plan_step(
+            tid,
+            f"{self.CATEGORY}/decide_node",
+            f"Attempt {state.get('retry_count', 0) + 1}: outcome='needs_clarification'. {reason}",
+            outcome="needs_clarification",
+            is_unregistered=True,
+        )
+        return {
+            **state,
+            "is_resolved":         True,
+            "needs_clarification": True,
+            "escalated_to_human":  False,
+            "partial_match":       False,
+            "resolution_draft":    build_unregistered_content_email(state.get("email", "")),
+            "retry_count":         state.get("retry_count", 0) + 1,
+            "graph_plan":          list(state.get("graph_plan") or []) + [step],
+        }
 
     # ── Greeting name fix — same pattern as the other real subgraphs ─────────
 

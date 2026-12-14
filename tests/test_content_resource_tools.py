@@ -10,7 +10,6 @@ import json
 from unittest.mock import MagicMock, patch
 
 from app.core.tools.content_resource_tools import (
-    USER_NOT_FOUND_MESSAGE,
     check_youtube_resource_urls,
     get_content_resource_tools,
     get_course_resources,
@@ -69,7 +68,8 @@ class TestGetUserCourseEnrollments:
         result = json.loads(get_user_course_enrollments.func("nobody@x.com"))
 
         assert result["found"] is False
-        assert result["message"] == USER_NOT_FOUND_MESSAGE
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.content_resource_tools.requests.post")
     def test_no_enrollments(self, mock_post):
@@ -183,7 +183,8 @@ class TestGetCourseResources:
         result = json.loads(get_course_resources.func("c1", "nobody@x.com"))
 
         assert result["found"] is False
-        assert result["message"] == USER_NOT_FOUND_MESSAGE
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.content_resource_tools.requests.post")
     def test_exception_is_handled(self, mock_post):

@@ -3913,8 +3913,11 @@ CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT = (
     "  found -> STEP 2. Combine firstName + lastName ONLY when lastName is present and\n"
     "    non-empty; if lastName is null/missing, use firstName alone — never write\n"
     "    \"None\"/\"null\" into the name.\n"
-    "  not found / tool error -> escalate=true. Reason: 'Unable to fetch the user's profile\n"
-    "    details due to a tool/API error.'\n\n"
+    "  user_registered=false (status 'user_not_registered') -> the sender's email has NO iGOT\n"
+    "    account. Do NOT escalate and do NOT raise a ticket; the reply asking the user to\n"
+    "    confirm their registered email is generated automatically. Call no further tools.\n"
+    "  any other not found / tool error -> escalate=true. Reason: 'Unable to fetch the user's\n"
+    "    profile details due to a tool/API error.'\n\n"
 
     "=============================================================\n"
     "STEP 2 — Combined Response: Verify Name, Re-download, and Update If Needed\n"
@@ -3948,9 +3951,24 @@ CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT = (
     "=============================================================\n"
     "  Incorrect name on certificate reported (first contact or follow-up) -> NO ticket,\n"
     "    STEP 1 + STEP 2 (combined guide, every time)\n"
+    "  Sender email not registered (user_registered=false) -> NO ticket, no escalation\n"
     "  Tool/API error fetching profile details -> escalate to human\n"
 )
 
+
+# Shared bullet for the GLOBAL PRINCIPLES of every flow that looks up the sender's
+# enrollments (course progress, certificate not received, event, content/resource).
+# The reply itself is produced by ContentRelatedSubgraph.decide_node in code (fixed
+# wording asking for the registered email) — this only stops the LLM from
+# mis-reading the miss as "no enrollment" while it is still planning/executing.
+# No braces: the prompts are run through str.format().
+_USER_NOT_REGISTERED_RULE = (
+    "- If a tool returns user_registered=false (status 'user_not_registered'), the sender's\n"
+    "  email has NO iGOT account, so their enrollments could NOT be checked. This is NOT a\n"
+    "  'no enrollment' / 'course not found' result — never say no enrollment, course, program\n"
+    "  or event was found, and do NOT raise a ticket. The reply asking the user to confirm\n"
+    "  their registered email is generated automatically; call no further tools.\n"
+)
 
 # ── content_related_issue / course_program_progress_issue ────────────────────
 # Adapted from a pre-chatbot SOP ("Course / Program Progress Not Updating or
@@ -3987,7 +4005,8 @@ COURSE_PROGRESS_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — you cannot show a dropdown or wait for an "
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — you cannot show a dropdown or wait for an "
     "immediate answer. Infer the course/program name from the ticket text and match it against "
     "the user's actual enrollments; only ask the user something when you genuinely cannot "
     "proceed without it.\n"
@@ -4176,7 +4195,8 @@ CERTIFICATE_NOT_RECEIVED_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — infer the course/program name from the\n"
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — infer the course/program name from the\n"
     "  ticket's own text and match it against the user's actual enrollments; only ask when you\n"
     "  genuinely cannot proceed without it.\n"
     "- Tool-first: fetch real data before drafting any response.\n"
@@ -4397,7 +4417,8 @@ EVENT_ISSUES_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not live chat — you cannot show a picker or wait for an immediate "
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not live chat — you cannot show a picker or wait for an immediate "
     "answer. Infer the use case and event name from the ticket text; only ask the user something "
     "when you genuinely cannot proceed without it.\n"
     "- Tool-first: fetch real data before drafting any response.\n"
@@ -4577,7 +4598,8 @@ CONTENT_RESOURCE_NOT_OPENING_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — give the full troubleshooting guidance in one\n"
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — give the full troubleshooting guidance in one\n"
     "  message; do not wait for a reply before offering the steps.\n"
     "- Do NOT ask the user to confirm before raising a ticket. Whenever a step below says RAISE\n"
     "  ticket, set escalate=true directly in that same turn.\n"

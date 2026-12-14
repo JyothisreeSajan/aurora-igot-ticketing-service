@@ -90,6 +90,9 @@ class TestGetUserDetails:
         result = json.loads(get_user_details.func("nobody@x.com"))
 
         assert result["error"] == "User details not found."
+        # explicit marker so content_related flows ask for the registered email
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
@@ -240,7 +243,9 @@ class TestGetUserEnrollments:
 
         result = json.loads(get_user_enrollments.func("nobody@x.com"))
 
-        assert result["error"] == "User not found."
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
+        assert "error" not in result
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
@@ -440,7 +445,8 @@ class TestDiagnoseCertificateReceipt:
 
         result = json.loads(diagnose_certificate_receipt.func("c1", "nobody@x.com"))
 
-        assert result["status"] == "error"
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):

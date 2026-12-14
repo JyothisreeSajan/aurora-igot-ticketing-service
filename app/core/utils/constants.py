@@ -109,6 +109,30 @@ JUNK_HTML_BODY = (
     "<p>This ticket has been closed.</p>"
 )
 
+# Unregistered email on a course / certificate / event ticket — the user's enrollment
+# could not be checked at all, so we ask for the registered email instead of claiming
+# "no enrollment found". A COMPLETE document (own greeting + sign-off), not a fragment:
+# build_email_html() passes anything starting with "<html" through unchanged, so the
+# standard "Hi {name} / Greetings from..." wrapper is deliberately not applied.
+UNREGISTERED_CONTENT_EMAIL_HTML = (
+    "<html><body><p>Hi Sir/Ma&#8217;am,</p>"
+    "<p>We hope this email finds you well.</p>"
+    "<p>As per our records, the email address {email}, from which you contacted us, "
+    "is not registered in our system.</p>"
+    "<p>We kindly request you to confirm the email address used to access and complete "
+    "the course so that we can investigate the issue further and assist you accordingly.</p>"
+    "<p>Warm regards,<br>Karmayogi Bharat Team</p>"
+    + _AURORA_MARKER_HTML
+    + "</body></html>"
+)
+
+
+def build_unregistered_content_email(email: str) -> str:
+    """Full HTML draft asking an unregistered sender to confirm their registered email."""
+    from html import escape
+    return UNREGISTERED_CONTENT_EMAIL_HTML.format(email=escape(email or "", quote=False))
+
+
 # Unregistered email — {email} filled at call-site
 UNREGISTERED_HTML_BODY = (
     "<p>We were unable to find an account associated with <strong>{email}</strong> "

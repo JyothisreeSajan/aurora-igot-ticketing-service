@@ -345,3 +345,107 @@ class TestCertificateNameIssuePromptCombinedMessage:
 
     def test_never_split_across_turns_instruction_present(self):
         assert "never split this across two separate turns" in CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT
+
+
+# ── Unregistered sender → "share your registered email" draft ────────────────
+
+class TestUnregisteredSenderDraft:
+    """When a tool reports the sender's email has no iGOT account, enrollment could
+    not be checked, so the reply must ask for the registered email — never claim
+    'no enrollment found' — and must not call the decide LLM at all."""
+
+    _NOT_REGISTERED = {"found": False, "status": "user_not_registered", "user_registered": False, "message": "x"}
+
+    def _state(self, tool, email="nobody@example.com"):
+        return {
+            "ticket_id": "t1",
+            "email": email,
+            "sub_category": "certificate_not_received",
+            "tool_results": [_tool_result(tool, self._NOT_REGISTERED)],
+            "retry_count": 0,
+            "graph_plan": [],
+        }
+
+    def _decide(self, state):
+        sg = ContentRelatedSubgraph()
+        with patch("app.core.graph.subgraphs.base_subgraph._llm") as llm:
+            out = sg.decide_node(state)
+            llm.invoke.assert_not_called()
+        return out
+
+    def test_draft_asks_for_registered_email(self):
+        out = self._decide(self._state("get_user_enrollments"))
+
+        assert out["needs_clarification"] is True
+        assert out["is_resolved"] is True
+        assert out["escalated_to_human"] is False
+        draft = out["resolution_draft"]
+        assert "Hi Sir/Ma" in draft
+        assert "nobody@example.com" in draft
+        assert "is not registered in our system" in draft
+        assert "confirm the email address used to access and complete the course" in draft
+        assert "Warm regards" in draft and "Karmayogi Bharat Team" in draft
+        assert "could not locate any enrollment" not in draft
+
+    def test_draft_is_not_wrapped_in_standard_template(self):
+        from app.core.utils.constants import build_email_html
+
+        draft = self._decide(self._state("diagnose_certificate_receipt"))["resolution_draft"]
+
+        assert build_email_html(draft, name="Priya") == draft
+        assert "Greetings from Karmayogi Bharat Support" not in draft
+
+    def test_draft_keeps_aurora_marker(self):
+        from app.core.utils.constants import AURORA_DRAFT_MARKER
+
+        assert AURORA_DRAFT_MARKER in self._decide(self._state("get_user_events"))["resolution_draft"]
+
+    def test_email_is_html_escaped(self):
+        draft = self._decide(self._state("get_user_enrollments", email="<b>x</b>@y.com"))["resolution_draft"]
+
+        assert "<b>x</b>" not in draft
+        assert "&lt;b&gt;x&lt;/b&gt;@y.com" in draft
+
+    def test_registered_user_still_uses_llm_decide(self):
+        state = self._state("get_user_enrollments")
+        state["tool_results"] = [_tool_result("get_user_enrollments", {"found": False, "message": "No enrollments found for this user."})]
+        sg = ContentRelatedSubgraph()
+        with patch("app.core.graph.subgraphs.base_subgraph._llm") as llm:
+            llm.invoke.return_value.content = '{"resolved": true, "draft": "<p>ok</p>", "reason": "r"}'
+            llm.invoke.return_value.usage_metadata = {}
+            out = sg.decide_node(state)
+
+        llm.invoke.assert_called_once()
+        assert out["resolution_draft"] == "<p>ok</p>"
+
+
+class TestCertificateNameIssueUnregistered:
+    """'Certificate name incorrect' (certificate_issue) uses get_user_details; an
+    unregistered email must give the registered-email draft, not an escalation."""
+
+    def test_real_get_user_details_result_triggers_registered_email_draft(self):
+        from app.core.tools import certificate_tools
+
+        resp = type("R", (), {"raise_for_status": lambda s: None,
+                              "json": lambda s: {"result": {"response": {"content": []}}}})()
+        with patch.object(certificate_tools.requests, "post", return_value=resp):
+            summary = certificate_tools.get_user_details.func("nobody@example.com")
+
+        state = {
+            "ticket_id": "t1", "email": "nobody@example.com", "sub_category": "certificate_issue",
+            "tool_results": [{"tool": "get_user_details", "summary": summary}],
+            "retry_count": 0, "graph_plan": [],
+        }
+        with patch("app.core.graph.subgraphs.base_subgraph._llm") as llm:
+            out = ContentRelatedSubgraph().decide_node(state)
+            llm.invoke.assert_not_called()
+
+        assert out["needs_clarification"] is True and out["escalated_to_human"] is False
+        assert "is not registered in our system" in out["resolution_draft"]
+
+    def test_fetch_user_info_still_reports_unregistered(self):
+        from app.core.utils import helpers
+
+        with patch.object(helpers, "get_user_details") as tool:
+            tool.invoke.return_value = '{"error": "User details not found.", "status": "user_not_registered", "user_registered": false}'
+            assert helpers.fetch_user_info("nobody@example.com") == (False, "")

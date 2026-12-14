@@ -42,6 +42,7 @@ from app.core.tools.course_progress_tools import (
     _flatten_lang_content_status,
 )
 from app.core.utils.config import IGOT_API_HOST_URL, IGOT_KEY
+from app.core.utils.user_registration import user_not_registered_result
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,6 @@ _HEADERS_JSON = {
     "Authorization": f"Bearer {IGOT_KEY}",
     "Content-Type": "application/json",
 }
-
-USER_NOT_FOUND_MESSAGE = "User profile not found."
 
 _RESOURCE_FIELDS = ["identifier", "name", "mimeType"]
 
@@ -99,7 +98,7 @@ def get_user_course_enrollments(email: str) -> str:
     try:
         user = _fetch_user_record(email)
         if not user or not user.get("id"):
-            return json.dumps({"found": False, "message": USER_NOT_FOUND_MESSAGE})
+            return user_not_registered_result()
         user_id = user["id"]
 
         courses = _fetch_enrollments(user_id, ["In-Progress", "Completed"])
@@ -135,7 +134,7 @@ def get_course_resources(course_id: str, email: str) -> str:
     try:
         user = _fetch_user_record(email)
         if not user or not user.get("id"):
-            return json.dumps({"found": False, "message": USER_NOT_FOUND_MESSAGE})
+            return user_not_registered_result()
         user_id = user["id"]
 
         courses = _fetch_enrollments(user_id, ["In-Progress", "Completed"])
