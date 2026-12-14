@@ -37,6 +37,9 @@ from app.core.utils.user_registration import USER_NOT_REGISTERED_STATUS, user_no
 
 logger = logging.getLogger(__name__)
 
+# Token swapped for the real email after the LLM step (PII masking) — see "_spoc_replacements".
+_USER_EMAIL_PLACEHOLDER = "{{USER_EMAIL}}"
+
 _HEADERS_JSON = {
     "Authorization": f"Bearer {IGOT_KEY}",
     "Content-Type": "application/json",
@@ -129,7 +132,7 @@ def get_user_enrollments(email: str, status_filter: str | None = None) -> str:
             return user_not_registered_result()
         user_id = content[0].get("id")
         if not user_id:
-            return json.dumps({"error": "User found but user_id is empty.", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
+            return json.dumps({"error": "User found but user_id is empty.", "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email}})
 
         api_status = ["In-Progress", "Completed"]
         if status_filter == "In-Progress":
@@ -140,13 +143,13 @@ def get_user_enrollments(email: str, status_filter: str | None = None) -> str:
         enrollments = _get_latest_enrollments(user_id=user_id, status=api_status)
         logger.debug(f"[certificate_tools] Enrollments fetched for user_id={user_id}")
         return json.dumps({
-            "email": "{{USER_EMAIL}}",
+            "email": _USER_EMAIL_PLACEHOLDER,
             **enrollments,
-            "_spoc_replacements": {"{{USER_EMAIL}}": email},
+            "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email},
         }, indent=2)
     except Exception as e:
         logger.error(f"[certificate_tools] Error fetching enrollments: {e}")
-        return json.dumps({"error": f"Error fetching enrollments: {e!s}", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
+        return json.dumps({"error": f"Error fetching enrollments: {e!s}", "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email}})
 
 
 # ── SOP-02 diagnosis helpers ────────────────────────────────────────────────────
@@ -381,7 +384,7 @@ def get_user_details(email: str) -> str:
                 "found": False,
                 "status": USER_NOT_REGISTERED_STATUS,
                 "user_registered": False,
-                "_spoc_replacements": {"{{USER_EMAIL}}": email},
+                "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email},
             })
 
         user = content[0]
@@ -392,7 +395,7 @@ def get_user_details(email: str) -> str:
             prof_details = prof_list[0]
 
         filtered_user = {
-            "email": "{{USER_EMAIL}}",
+            "email": _USER_EMAIL_PLACEHOLDER,
             "rootOrgName": user.get("rootOrgName"),
             "channel": user.get("channel"),
             "language": user.get("language"),
@@ -416,12 +419,12 @@ def get_user_details(email: str) -> str:
             "phoneVerified": user.get("phoneVerified"),
             "userName": user.get("userName"),
             "emailVerified": user.get("emailVerified"),
-            "_spoc_replacements": {"{{USER_EMAIL}}": email},
+            "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email},
         }
 
         return json.dumps(filtered_user, indent=2)
     except Exception as e:
-        return json.dumps({"error": f"Error fetching user details: {e!s}", "_spoc_replacements": {"{{USER_EMAIL}}": email}})
+        return json.dumps({"error": f"Error fetching user details: {e!s}", "_spoc_replacements": {_USER_EMAIL_PLACEHOLDER: email}})
 
 
 # ── Shared — ticket escalation ─────────────────────────────────────────────────
