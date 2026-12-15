@@ -625,3 +625,45 @@ class TestExtractBodyEmails:
         from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
 
         assert _extract_body_emails(msg) == []
+
+
+# ── _extract_body_mobiles ────────────────────────────────────────────────────
+
+class TestExtractBodyMobiles:
+    @pytest.mark.parametrize("msg, expected", [
+        ("call me on 9876543210", ["9876543210"]),
+        ("call +91-9876543210", ["9876543210"]),
+        ("call +91 98765 43210", ["9876543210"]),
+        ("call 98765-43210", ["9876543210"]),
+        ("919876543210", ["9876543210"]),
+        ("9876543210 and 9876543210", ["9876543210"]),
+        ("first 9876543210 then 8123456789", ["9876543210", "8123456789"]),
+    ])
+    def test_extracts_and_normalises(self, msg, expected):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles(msg) == expected
+
+    @pytest.mark.parametrize("msg", [
+        "certificate no 19876543210123",   # inside a longer digit run
+        "ref 5876543210",                  # does not start 6-9
+        "id 987654321",                    # too short
+        "", None,
+    ])
+    def test_ignores_non_mobiles(self, msg):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles(msg) == []
+
+    def test_drops_ticket_payload_phone_fields(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        msg = '{"phone": "9876543210", "Mobile": "9123456780", "body": "reach me 8123456789"}'
+        assert _extract_body_mobiles(msg) == ["8123456789"]
+
+    def test_excludes_already_checked_and_respects_limit(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles("9876543210 8123456789", exclude=["9876543210"]) == ["8123456789"]
+        msg = " ".join(f"98765432{i:02d}" for i in range(6))
+        assert len(_extract_body_mobiles(msg, limit=3)) == 3

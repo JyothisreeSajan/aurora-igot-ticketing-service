@@ -8,7 +8,10 @@ from unittest.mock import MagicMock, patch
 from app.core.utils.user_registration import (
     USER_NOT_REGISTERED_STATUS,
     any_user_not_registered,
+    account_email,
+    find_registered_user,
     find_registered_user_by_email,
+    find_registered_user_by_mobile,
     is_user_not_registered,
     user_not_registered_result,
 )
@@ -102,3 +105,53 @@ class TestFindRegisteredUserByEmail:
 
         with pytest.raises(RuntimeError):
             find_registered_user_by_email("a@x.com")
+
+
+class TestFindRegisteredUserByMobile:
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_filters_on_last_ten_digits_of_phone(self, post):
+        post.return_value = TestFindRegisteredUserByEmail._resp([{"id": "u1"}])
+
+        assert find_registered_user_by_mobile("+91 98765-43210") == {"id": "u1"}
+        assert post.call_args.kwargs["json"] == {"request": {"filters": {"phone": "9876543210"}}}
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_none_when_no_match(self, post):
+        post.return_value = TestFindRegisteredUserByEmail._resp([])
+
+        assert find_registered_user_by_mobile("9876543210") is None
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_api_failure_raises(self, post):
+        post.side_effect = RuntimeError("boom")
+
+        with pytest.raises(RuntimeError):
+            find_registered_user_by_mobile("9876543210")
+
+
+class TestFindRegisteredUserDispatch:
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_email_uses_email_filter(self, post):
+        post.return_value = TestFindRegisteredUserByEmail._resp([])
+        find_registered_user("a@x.com")
+
+        assert post.call_args.kwargs["json"]["request"]["filters"] == {"email": "a@x.com"}
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_mobile_uses_phone_filter(self, post):
+        post.return_value = TestFindRegisteredUserByEmail._resp([])
+        find_registered_user("9876543210")
+
+        assert post.call_args.kwargs["json"]["request"]["filters"] == {"phone": "9876543210"}
+
+
+class TestAccountEmail:
+    def test_reads_primary_email(self):
+        assert account_email({"profileDetails": {"personalDetails": {"primaryEmail": "p@x.com"}}}) == "p@x.com"
+
+    def test_falls_back_to_top_level_email(self):
+        assert account_email({"email": "t@x.com"}) == "t@x.com"
+
+    @pytest.mark.parametrize("user", [{}, {"profileDetails": None}, {"profileDetails": {"personalDetails": None}}])
+    def test_empty_when_no_email(self, user):
+        assert account_email(user) == ""

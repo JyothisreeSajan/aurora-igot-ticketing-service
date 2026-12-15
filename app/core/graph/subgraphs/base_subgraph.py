@@ -181,6 +181,33 @@ def _extract_body_emails(raw_message: str, exclude: list[str] | None = None, lim
     return found
 
 
+# A standalone 10-digit Indian mobile (optional +91, one space/hyphen allowed after 5 digits): not part of a longer digit run, so
+# ticket / certificate / reference numbers are not picked up as phones.
+# The ticket payload's own phone/mobile fields (contact info, not user-written text).
+_TICKET_PHONE_FIELD_RE = re.compile(r'"(?:phone|mobile)"\s*:\s*"[^"]*"', re.IGNORECASE)
+_BODY_MOBILE_RE = re.compile(r"(?<!\d)(?:\+?91[-\s]?)?([6-9]\d{4}[-\s]?\d{5})(?!\d)")
+
+
+def _extract_body_mobiles(raw_message: str, exclude: list[str] | None = None, limit: int = 3) -> list[str]:
+    """10-digit mobiles the user wrote in the RAW ticket text, in order of appearance.
+
+    Counterpart of _extract_body_emails: normalised to the last 10 digits, skipping
+    anything in `exclude` (already-checked contacts) and duplicates. Only what the user
+    wrote counts — the ticket payload's own phone/mobile fields are dropped first.
+    """
+    skip = set(exclude or [])
+    found: list[str] = []
+    for m in _BODY_MOBILE_RE.finditer(_TICKET_PHONE_FIELD_RE.sub('"phone": ""', raw_message or "")):
+        value = re.sub(r"\D", "", m.group(1))
+        if value in skip:
+            continue
+        skip.add(value)
+        found.append(value)
+        if len(found) >= limit:
+            break
+    return found
+
+
 def _is_api_failure(result_str: str) -> bool:
     """True when a tool result reports a failed API call (an error/api_error payload), not a data miss."""
     try:

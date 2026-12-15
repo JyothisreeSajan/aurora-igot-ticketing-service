@@ -56,7 +56,13 @@ import logging
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.core.graph.state import TicketState
-from app.core.graph.subgraphs.base_subgraph import BaseSubgraph, _extract_body_emails, _llm, _plan_step
+from app.core.graph.subgraphs.base_subgraph import (
+    BaseSubgraph,
+    _extract_body_emails,
+    _extract_body_mobiles,
+    _llm,
+    _plan_step,
+)
 from app.core.tools.certificate_tools import get_certificate_not_received_tools, get_user_details
 from app.core.tools.content_resource_tools import get_content_resource_tools
 from app.core.tools.course_progress_tools import get_course_progress_tools
@@ -76,7 +82,7 @@ from app.core.utils.prompt_templates import (
     RATING_FEEDBACK_ISSUE_SYSTEM_PROMPT,
     STUB_SUBGRAPH_SYSTEM_PROMPT,
 )
-from app.core.utils.user_registration import any_user_not_registered, find_registered_user_by_email
+from app.core.utils.user_registration import account_email, any_user_not_registered, find_registered_user
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +117,14 @@ _ITEM_NOUN = {
     "content_resource_not_opening": "course or program",
     "enrolment_issues": "course, program or event",
 }
+
+_LOOKUP_FAILED_REASON = (
+    "The sender email is not registered and the registration lookup for the email/mobile in the ticket body failed."
+)
+_NO_ACCOUNT_EMAIL_REASON = (
+    "The sender email is not registered; the mobile number in the ticket body belongs to an account, "
+    "but that account has no email on record to check its enrollments with."
+)
 
 _ITEM_NAME_CHECK_SYSTEM = (
     "You read a learner's support ticket for an online learning platform. Decide whether it "
@@ -188,51 +202,67 @@ class ContentRelatedSubgraph(BaseSubgraph):
         if not any_user_not_registered(state.get("tool_results")):
             return super().decide_node(state)
 
-        checked = self._emails_already_checked(state)
+        tid = state.get("ticket_id", "unknown")
+        checked = self._contacts_already_checked(state)
         try:
-            registered = self._first_registered_body_email(state, checked)
+            found = self._first_registered_body_contact(state, checked)
         except Exception as e:
             # Can't tell registered from unregistered — never claim "not registered".
-            logger.error(f"[{self.CATEGORY}] body-email lookup failed: {e}. ticket={state.get('ticket_id', 'unknown')}")
-            return self._escalate_lookup_failure(state, checked)
+            logger.error(f"[{self.CATEGORY}] body-contact lookup failed: {e}. ticket={tid}")
+            return self._escalate_lookup_failure(state, checked, _LOOKUP_FAILED_REASON)
+        if not found:
+            return self._ask_for_registered_email(state, checked)
 
-        if registered:
-            logger.info(f"[{self.CATEGORY}] decide: body email is registered on iGOT — re-running flow for it. ticket={state.get('ticket_id', 'unknown')}")
-            return self._rerun_for_registered_email(state, registered, checked)
-        return self._ask_for_registered_email(state, checked)
+        contact, user = found
+        # The tools look accounts up by email: use the typed email, or the matched account's.
+        email = contact if "@" in contact else account_email(user)
+        if not email:
+            return self._escalate_lookup_failure(state, checked, _NO_ACCOUNT_EMAIL_REASON)
+        logger.info(f"[{self.CATEGORY}] decide: body contact is registered on iGOT — re-running flow for it. ticket={tid}")
+        return self._rerun_for_registered_email(state, email, checked)
 
     @staticmethod
-    def _emails_already_checked(state: TicketState) -> list:
-        """Emails looked up so far, sender first; always includes the one the tools just used."""
-        checked = list(state.get("checked_emails") or [])
+    def _contacts_already_checked(state: TicketState) -> list:
+        """Contacts looked up so far, sender first; always includes the email the tools just used."""
+        checked = list(state.get("checked_contacts") or [])
         current = state.get("lookup_email") or state.get("email", "")
         if current and current.lower() not in {c.lower() for c in checked}:
             checked.append(current)
         return checked
 
     @staticmethod
-    def _first_registered_body_email(state: TicketState, checked: list) -> str | None:
-        """First email in the ticket body that has an iGOT account (appends each one checked
-        to `checked`). Raises when a lookup fails."""
-        for candidate in _extract_body_emails(state.get("message", ""), exclude=checked):
-            user = find_registered_user_by_email(candidate)
+    def _first_registered_body_contact(state: TicketState, checked: list) -> tuple[str, dict] | None:
+        """First email — then mobile — in the ticket body that has an iGOT account, with its
+        user record (appends each contact checked to `checked`). Raises when a lookup fails."""
+        message = state.get("message", "")
+        candidates = _extract_body_emails(message, exclude=checked) + _extract_body_mobiles(message, exclude=checked)
+        for candidate in candidates:
+            user = find_registered_user(candidate)
             checked.append(candidate)
             if user:
-                return candidate
+                return candidate, user
         return None
+
+    @staticmethod
+    def _contact_to_name(checked: list, sender: str) -> str:
+        """The contact the reply names: the last body EMAIL checked, else the last body
+        mobile, else the sender's own email."""
+        body = [c for c in checked if c.lower() != sender.lower()]
+        body_emails = [c for c in body if "@" in c]
+        return (body_emails or body or [sender])[-1]
 
     def _ask_for_registered_email(self, state: TicketState, checked: list) -> TicketState:
         """No account found for any email: ask for the registered email (and the course/
         program/event name when the ticket gives none), naming the LAST email checked."""
         sender = state.get("email", "")
-        last = checked[-1] if checked else sender
+        last = self._contact_to_name(checked, sender)
         from_body = last.lower() != sender.lower()
         ask_item = self._item_name_missing(state)
         logger.info(
-            f"[{self.CATEGORY}] decide: no registered email found ({len(checked)} checked) — "
+            f"[{self.CATEGORY}] decide: no registered email or mobile found ({len(checked)} checked) — "
             f"asking for registered email. ticket={state.get('ticket_id', 'unknown')}"
         )
-        who = "Sender email and the email in the ticket body are" if from_body else "Sender email is"
+        who = "Sender email and the contact in the ticket body are" if from_body else "Sender email is"
         asked = "registered email and the course/program/event name (none given)" if ask_item else "registered email"
         step = _plan_step(
             state.get("ticket_id", "unknown"),
@@ -241,12 +271,12 @@ class ContentRelatedSubgraph(BaseSubgraph):
             f"{who} not registered on iGOT; enrollment could not be verified. Asked user for {asked}.",
             outcome="needs_clarification",
             is_unregistered=True,
-            emails_checked=len(checked),
+            contacts_checked=len(checked),
             asked_item_name=ask_item,
         )
         return {
             **state,
-            "checked_emails":      checked,
+            "checked_contacts":    checked,
             "is_resolved":         True,
             "needs_clarification": True,
             "escalated_to_human":  False,
@@ -256,6 +286,7 @@ class ContentRelatedSubgraph(BaseSubgraph):
                 from_body=from_body,
                 ask_item_name=ask_item,
                 item=_ITEM_NOUN.get(state.get("sub_category"), "course or program"),
+                is_mobile="@" not in last,
             ),
             "retry_count":         state.get("retry_count", 0) + 1,
             "graph_plan":          list(state.get("graph_plan") or []) + [step],
@@ -273,7 +304,7 @@ class ContentRelatedSubgraph(BaseSubgraph):
         return {
             **state,
             "lookup_email":   email,
-            "checked_emails": checked,
+            "checked_contacts": checked,
             # Drop the unregistered result: it would re-trigger this branch and mislead the planner.
             "tool_results":   [],
             "is_resolved":    False,
@@ -281,8 +312,7 @@ class ContentRelatedSubgraph(BaseSubgraph):
             "graph_plan":     list(state.get("graph_plan") or []) + [step],
         }
 
-    def _escalate_lookup_failure(self, state: TicketState, checked: list) -> TicketState:
-        reason = "The sender email is not registered and the registration lookup for the email in the ticket body failed."
+    def _escalate_lookup_failure(self, state: TicketState, checked: list, reason: str) -> TicketState:
         step = _plan_step(
             state.get("ticket_id", "unknown"),
             f"{self.CATEGORY}/decide_node",
@@ -291,7 +321,7 @@ class ContentRelatedSubgraph(BaseSubgraph):
         )
         return {
             **state,
-            "checked_emails":      checked,
+            "checked_contacts":    checked,
             "api_failure":         True,
             "is_resolved":         True,
             "needs_clarification": False,

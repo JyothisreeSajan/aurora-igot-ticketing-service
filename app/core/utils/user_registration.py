@@ -55,18 +55,39 @@ def any_user_not_registered(tool_results: list) -> bool:
     return any(is_user_not_registered(r.get("summary", "")) for r in (tool_results or []))
 
 
-def find_registered_user_by_email(email: str) -> dict | None:
-    """The iGOT user record for `email`, or None when no account exists.
-
-    Raises on an API/network failure — callers must NOT treat that as "not registered",
-    or a flaky API would tell users their (valid) email is unknown.
-    """
+def _search_user(filter_key: str, value: str) -> dict | None:
     resp = requests.post(
         f"{IGOT_API_HOST_URL}/api/private/user/v1/search",
-        json={"request": {"filters": {"email": email}}},
+        json={"request": {"filters": {filter_key: value}}},
         headers={"Authorization": f"Bearer {IGOT_KEY}", "Content-Type": "application/json"},
         timeout=10,
     )
     resp.raise_for_status()
     content = resp.json().get("result", {}).get("response", {}).get("content", [])
     return content[0] if content and content[0].get("id") else None
+
+
+def find_registered_user_by_email(email: str) -> dict | None:
+    """The iGOT user record for `email`, or None when no account exists.
+
+    Raises on an API/network failure — callers must NOT treat that as "not registered",
+    or a flaky API would tell users their (valid) email is unknown.
+    """
+    return _search_user("email", email)
+
+
+def find_registered_user_by_mobile(mobile: str) -> dict | None:
+    """Like find_registered_user_by_email, by mobile. The API filters on the plain
+    10-digit "phone" (no country code), so only the last 10 digits are sent."""
+    return _search_user("phone", "".join(ch for ch in mobile if ch.isdigit())[-10:])
+
+
+def find_registered_user(contact: str) -> dict | None:
+    """find_registered_user_by_email / _by_mobile, chosen by the shape of `contact`."""
+    return find_registered_user_by_email(contact) if "@" in contact else find_registered_user_by_mobile(contact)
+
+
+def account_email(user: dict) -> str:
+    """The account's real email from a user-search record ("" when it has none)."""
+    personal = (user.get("profileDetails") or {}).get("personalDetails") or {}
+    return personal.get("primaryEmail") or user.get("email") or ""

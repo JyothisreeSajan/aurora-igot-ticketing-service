@@ -426,7 +426,7 @@ class TestUnregisteredSenderBodyEmail:
     email, naming the LAST address checked."""
 
     _NOT_REGISTERED = {"found": False, "status": "user_not_registered", "user_registered": False, "message": "x"}
-    _FIND = "app.core.graph.subgraphs.content_related_subgraph.find_registered_user_by_email"
+    _FIND = "app.core.graph.subgraphs.content_related_subgraph.find_registered_user"
 
     def _state(self, message, **extra):
         return {
@@ -455,7 +455,7 @@ class TestUnregisteredSenderBodyEmail:
         assert out["is_resolved"] is False
         assert out["lookup_email"] == "real@x.com"
         assert out["tool_results"] == []
-        assert out["checked_emails"] == ["sender@x.com", "real@x.com"]
+        assert out["checked_contacts"] == ["sender@x.com", "real@x.com"]
         assert out["email"] == "sender@x.com"          # reply still goes to the sender
         assert out["retry_count"] == 1
         assert not out.get("resolution_draft")
@@ -483,7 +483,7 @@ class TestUnregisteredSenderBodyEmail:
         assert [c.args[0] for c in find.call_args_list] == ["first@x.com", "second@x.com"]
         assert "second@x.com" in out["resolution_draft"]
         assert "first@x.com" not in out["resolution_draft"]
-        assert out["checked_emails"] == ["sender@x.com", "first@x.com", "second@x.com"]
+        assert out["checked_contacts"] == ["sender@x.com", "first@x.com", "second@x.com"]
 
     def test_stops_at_first_registered_body_email(self):
         out, find = self._decide(
@@ -523,7 +523,7 @@ class TestUnregisteredSenderBodyEmail:
         state = self._state(
             "real@x.com",
             lookup_email="real@x.com",
-            checked_emails=["sender@x.com", "real@x.com"],
+            checked_contacts=["sender@x.com", "real@x.com"],
         )
         out, find = self._decide(state, lambda e: None)
 
@@ -540,6 +540,92 @@ class TestUnregisteredSenderBodyEmail:
             ContentRelatedSubgraph().decide_node(state)
 
         find.assert_not_called()
+
+
+class TestUnregisteredSenderBodyMobile:
+    """Mobile numbers written in the body are checked after the body emails. Only what the
+    user wrote counts — never the ticket payload's own phone field."""
+
+    _NOT_REGISTERED = {"found": False, "status": "user_not_registered", "user_registered": False, "message": "x"}
+    _FIND = "app.core.graph.subgraphs.content_related_subgraph.find_registered_user"
+
+    def _state(self, message, **extra):
+        return {
+            "ticket_id": "t1", "email": "sender@x.com", "message": message,
+            "sub_category": "certificate_not_received",
+            "tool_results": [_tool_result("get_user_enrollments", self._NOT_REGISTERED)],
+            "retry_count": 0, "graph_plan": [], **extra,
+        }
+
+    def _decide(self, state, lookup):
+        with patch(self._FIND, side_effect=lookup) as find, \
+                patch.object(ContentRelatedSubgraph, "_item_name_missing", return_value=False), \
+                patch("app.core.graph.subgraphs.base_subgraph._llm"):
+            out = ContentRelatedSubgraph().decide_node(state)
+        return out, find
+
+    @staticmethod
+    def _user(email="acct@x.com"):
+        return {"id": "u1", "profileDetails": {"personalDetails": {"primaryEmail": email}}}
+
+    def test_registered_mobile_reruns_flow_with_the_accounts_email(self):
+        out, find = self._decide(self._state("my number is 9876543210"), lambda c: self._user())
+
+        find.assert_called_once_with("9876543210")
+        assert out["is_resolved"] is False
+        assert out["lookup_email"] == "acct@x.com"
+        assert out["email"] == "sender@x.com"
+        assert out["checked_contacts"] == ["sender@x.com", "9876543210"]
+
+    def test_emails_are_checked_before_mobiles(self):
+        out, find = self._decide(self._state("call 9876543210 or mail me@x.com"), lambda c: None)
+
+        assert [c.args[0] for c in find.call_args_list] == ["me@x.com", "9876543210"]
+
+    def test_registered_email_wins_and_mobile_is_not_checked(self):
+        out, find = self._decide(
+            self._state("9876543210 me@x.com"),
+            lambda c: {"id": "u1"} if c == "me@x.com" else None,
+        )
+
+        find.assert_called_once_with("me@x.com")
+        assert out["lookup_email"] == "me@x.com"
+
+    def test_unregistered_mobile_is_named_in_reply(self):
+        out, _ = self._decide(self._state("my number is +91 98765 43210"), lambda c: None)
+
+        draft = out["resolution_draft"]
+        assert "the mobile number 9876543210 mentioned in your email" in draft
+        assert "sender@x.com" not in draft
+        assert "email address" in draft          # still asks for the registered EMAIL
+
+    def test_body_email_is_named_in_preference_to_a_mobile(self):
+        out, _ = self._decide(self._state("me@x.com and 9876543210"), lambda c: None)
+
+        draft = out["resolution_draft"]
+        assert "the email address me@x.com mentioned in your email" in draft
+        assert "9876543210" not in draft
+
+    def test_registered_mobile_without_account_email_escalates(self):
+        out, _ = self._decide(self._state("9876543210"), lambda c: {"id": "u1"})
+
+        assert out["escalated_to_human"] is True and out["is_resolved"] is True
+        assert out["api_failure"] is True
+        assert "no email on record" in out["handoff_reason"]
+
+    def test_payload_phone_field_is_not_checked(self):
+        out, find = self._decide(self._state('{"phone": "9876543210", "body": "progress stuck"}'), lambda c: None)
+
+        find.assert_not_called()
+        assert "sender@x.com" in out["resolution_draft"]
+
+    def test_mobile_lookup_failure_escalates(self):
+        def boom(_):
+            raise RuntimeError("api down")
+
+        out, _ = self._decide(self._state("9876543210"), boom)
+
+        assert out["escalated_to_human"] is True and out["api_failure"] is True
 
 
 class TestUnregisteredSenderAlsoAsksItemName:
@@ -614,7 +700,7 @@ class TestUnregisteredSenderAlsoAsksItemName:
 
     def test_body_email_unregistered_also_asks_course_name(self):
         state = self._state(message="my email is body@x.com, progress not updating")
-        with patch("app.core.graph.subgraphs.content_related_subgraph.find_registered_user_by_email", return_value=None), \
+        with patch("app.core.graph.subgraphs.content_related_subgraph.find_registered_user", return_value=None), \
                 patch(self._LLM) as llm:
             llm.model = "m"
             llm.invoke.return_value.content = '{"name_mentioned": false}'

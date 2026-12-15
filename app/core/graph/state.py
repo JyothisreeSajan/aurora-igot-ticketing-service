@@ -57,7 +57,7 @@ class TicketState(TypedDict, total=False):
     partial_match:         bool   # True when a likely fuzzy match was found and presented to user
     retry_count:           int    # how many Plan→Execute→Decide loops so far
     lookup_email:          str    # registered email found in the ticket body — tools look up THIS instead of `email` (reply still goes to `email`)
-    checked_emails:        list   # emails already looked up for registration (sender first), in order
+    checked_contacts:      list   # emails / 10-digit mobiles already looked up for registration (sender first), in order
     max_retries:           int    # hard cap (default 3)
 
     # ── Quality gate ──────────────────────────────────────────────────────────

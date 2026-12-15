@@ -117,7 +117,7 @@ JUNK_HTML_BODY = (
 UNREGISTERED_CONTENT_EMAIL_HTML = (
     "<html><body><p>Hi Sir/Ma&#8217;am,</p>"
     "<p>We hope this email finds you well.</p>"
-    "<p>As per our records, the email address {email}{email_source} "
+    "<p>As per our records, the {contact_label} {email}{email_source} "
     "is not registered in our system.</p>"
     "{request}"
     "<p>Warm regards,<br>Karmayogi Bharat Team</p>"
@@ -147,6 +147,7 @@ def build_unregistered_content_email(
     from_body: bool = False,
     ask_item_name: bool = False,
     item: str = "course or program",
+    is_mobile: bool = False,
 ) -> str:
     """Full HTML draft asking an unregistered sender to confirm their registered email.
 
@@ -156,6 +157,8 @@ def build_unregistered_content_email(
 
     `ask_item_name` also asks for the exact `item` name ("course or program" / "event"),
     for tickets that name none — one reply instead of two round trips.
+
+    `is_mobile` says `email` is actually a mobile number the user wrote in the body.
     """
     from html import escape
     email_source = " mentioned in your email," if from_body else ", from which you contacted us,"
@@ -167,6 +170,7 @@ def build_unregistered_content_email(
     return UNREGISTERED_CONTENT_EMAIL_HTML.format(
         email=escape(email or "", quote=False),
         email_source=email_source,
+        contact_label="mobile number" if is_mobile else "email address",
         request=request,
     )
 
