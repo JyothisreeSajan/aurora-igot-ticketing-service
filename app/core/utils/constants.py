@@ -126,6 +126,11 @@ UNREGISTERED_CONTENT_EMAIL_HTML = (
 )
 
 
+# Noun used when a reply asks for the name of what the user is facing an issue with.
+ITEM_COURSE_OR_PROGRAM = "course or program"
+ITEM_COURSE_PROGRAM_OR_EVENT = "course, program or event"
+ITEM_EVENT = "event"
+
 _UNREGISTERED_ASK_EMAIL_HTML = (
     "<p>We kindly request you to confirm the email address used to access and complete "
     "the course so that we can investigate the issue further and assist you accordingly.</p>"
@@ -146,7 +151,7 @@ def build_unregistered_content_email(
     email: str,
     from_body: bool = False,
     ask_item_name: bool = False,
-    item: str = "course or program",
+    item: str = ITEM_COURSE_OR_PROGRAM,
     is_mobile: bool = False,
 ) -> str:
     """Full HTML draft asking an unregistered sender to confirm their registered email.

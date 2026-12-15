@@ -69,7 +69,12 @@ from app.core.tools.course_progress_tools import get_course_progress_tools
 from app.core.tools.enrolment_tools import get_enrolment_tools
 from app.core.tools.event_tools import get_event_tools
 from app.core.tools.stub_tools import get_stub_tools
-from app.core.utils.constants import build_unregistered_content_email
+from app.core.utils.constants import (
+    ITEM_COURSE_OR_PROGRAM,
+    ITEM_COURSE_PROGRAM_OR_EVENT,
+    ITEM_EVENT,
+    build_unregistered_content_email,
+)
 from app.core.utils.helpers import mask_pii_default
 from app.core.utils.token_tracker import token_tracker
 from app.core.utils.prompt_templates import (
@@ -111,11 +116,11 @@ _SUB_CATEGORY_TOOLS = {
 # noun used when asking for it. Others (e.g. certificate_issue — name on the certificate)
 # never need one, so the unregistered reply must not ask.
 _ITEM_NOUN = {
-    "course_program_progress_issue": "course or program",
-    "certificate_not_received": "course, program or event",
-    "event_related_issue": "event",
-    "content_resource_not_opening": "course or program",
-    "enrolment_issues": "course, program or event",
+    "course_program_progress_issue": ITEM_COURSE_OR_PROGRAM,
+    "certificate_not_received": ITEM_COURSE_PROGRAM_OR_EVENT,
+    "event_related_issue": ITEM_EVENT,
+    "content_resource_not_opening": ITEM_COURSE_OR_PROGRAM,
+    "enrolment_issues": ITEM_COURSE_PROGRAM_OR_EVENT,
 }
 
 _LOOKUP_FAILED_REASON = (
@@ -285,7 +290,7 @@ class ContentRelatedSubgraph(BaseSubgraph):
                 last,
                 from_body=from_body,
                 ask_item_name=ask_item,
-                item=_ITEM_NOUN.get(state.get("sub_category"), "course or program"),
+                item=_ITEM_NOUN.get(state.get("sub_category"), ITEM_COURSE_OR_PROGRAM),
                 is_mobile="@" not in last,
             ),
             "retry_count":         state.get("retry_count", 0) + 1,
