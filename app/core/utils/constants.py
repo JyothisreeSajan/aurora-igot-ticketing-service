@@ -117,20 +117,58 @@ JUNK_HTML_BODY = (
 UNREGISTERED_CONTENT_EMAIL_HTML = (
     "<html><body><p>Hi Sir/Ma&#8217;am,</p>"
     "<p>We hope this email finds you well.</p>"
-    "<p>As per our records, the email address {email}, from which you contacted us, "
+    "<p>As per our records, the email address {email}{email_source} "
     "is not registered in our system.</p>"
-    "<p>We kindly request you to confirm the email address used to access and complete "
-    "the course so that we can investigate the issue further and assist you accordingly.</p>"
+    "{request}"
     "<p>Warm regards,<br>Karmayogi Bharat Team</p>"
     + _AURORA_MARKER_HTML
     + "</body></html>"
 )
 
 
-def build_unregistered_content_email(email: str) -> str:
-    """Full HTML draft asking an unregistered sender to confirm their registered email."""
+_UNREGISTERED_ASK_EMAIL_HTML = (
+    "<p>We kindly request you to confirm the email address used to access and complete "
+    "the course so that we can investigate the issue further and assist you accordingly.</p>"
+)
+
+# Used instead of the paragraph above when the ticket also names no course/program/event.
+_UNREGISTERED_ASK_EMAIL_AND_ITEM_HTML = (
+    "<p>To investigate the issue further and assist you accordingly, we kindly request "
+    "you to share the following:</p>"
+    "<ul>"
+    "<li>The email address registered on the platform, used to access and complete the {item}</li>"
+    "<li>The exact name of the {item} as it appears on the platform</li>"
+    "</ul>"
+)
+
+
+def build_unregistered_content_email(
+    email: str,
+    from_body: bool = False,
+    ask_item_name: bool = False,
+    item: str = "course or program",
+) -> str:
+    """Full HTML draft asking an unregistered sender to confirm their registered email.
+
+    `email` is the LAST address checked. `from_body` is True when it is an address the
+    user wrote in the ticket body (not the one they wrote from) — the wording then says
+    "mentioned in your email" instead of "from which you contacted us".
+
+    `ask_item_name` also asks for the exact `item` name ("course or program" / "event"),
+    for tickets that name none — one reply instead of two round trips.
+    """
     from html import escape
-    return UNREGISTERED_CONTENT_EMAIL_HTML.format(email=escape(email or "", quote=False))
+    email_source = " mentioned in your email," if from_body else ", from which you contacted us,"
+    request = (
+        _UNREGISTERED_ASK_EMAIL_AND_ITEM_HTML.format(item=item)
+        if ask_item_name
+        else _UNREGISTERED_ASK_EMAIL_HTML
+    )
+    return UNREGISTERED_CONTENT_EMAIL_HTML.format(
+        email=escape(email or "", quote=False),
+        email_source=email_source,
+        request=request,
+    )
 
 
 # Unregistered email — {email} filled at call-site

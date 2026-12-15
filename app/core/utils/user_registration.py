@@ -13,6 +13,10 @@ lets the subgraph short-circuit to a "please share your registered email" reply.
 
 import json
 
+import requests
+
+from app.core.utils.config import IGOT_API_HOST_URL, IGOT_KEY
+
 USER_NOT_REGISTERED_STATUS = "user_not_registered"
 
 _MESSAGE = (
@@ -49,3 +53,20 @@ def is_user_not_registered(tool_summary: str) -> bool:
 def any_user_not_registered(tool_results: list) -> bool:
     """True when any accumulated tool result (state['tool_results']) reports an unregistered user."""
     return any(is_user_not_registered(r.get("summary", "")) for r in (tool_results or []))
+
+
+def find_registered_user_by_email(email: str) -> dict | None:
+    """The iGOT user record for `email`, or None when no account exists.
+
+    Raises on an API/network failure — callers must NOT treat that as "not registered",
+    or a flaky API would tell users their (valid) email is unknown.
+    """
+    resp = requests.post(
+        f"{IGOT_API_HOST_URL}/api/private/user/v1/search",
+        json={"request": {"filters": {"email": email}}},
+        headers={"Authorization": f"Bearer {IGOT_KEY}", "Content-Type": "application/json"},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    content = resp.json().get("result", {}).get("response", {}).get("content", [])
+    return content[0] if content and content[0].get("id") else None

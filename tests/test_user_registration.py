@@ -3,9 +3,12 @@ import json
 
 import pytest
 
+from unittest.mock import MagicMock, patch
+
 from app.core.utils.user_registration import (
     USER_NOT_REGISTERED_STATUS,
     any_user_not_registered,
+    find_registered_user_by_email,
     is_user_not_registered,
     user_not_registered_result,
 )
@@ -65,3 +68,37 @@ class TestAnyUserNotRegistered:
 
     def test_result_without_summary_is_ignored(self):
         assert any_user_not_registered([{"tool": "t"}]) is False
+
+
+class TestFindRegisteredUserByEmail:
+    @staticmethod
+    def _resp(content):
+        r = MagicMock()
+        r.json.return_value = {"result": {"response": {"content": content}}}
+        return r
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_returns_first_user_and_filters_by_email(self, post):
+        post.return_value = self._resp([{"id": "u1"}, {"id": "u2"}])
+
+        assert find_registered_user_by_email("a@x.com") == {"id": "u1"}
+        assert post.call_args.kwargs["json"] == {"request": {"filters": {"email": "a@x.com"}}}
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_none_when_no_match(self, post):
+        post.return_value = self._resp([])
+
+        assert find_registered_user_by_email("a@x.com") is None
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_none_when_record_has_no_id(self, post):
+        post.return_value = self._resp([{"firstName": "A"}])
+
+        assert find_registered_user_by_email("a@x.com") is None
+
+    @patch("app.core.utils.user_registration.requests.post")
+    def test_api_failure_raises_instead_of_reporting_unregistered(self, post):
+        post.side_effect = RuntimeError("boom")
+
+        with pytest.raises(RuntimeError):
+            find_registered_user_by_email("a@x.com")
