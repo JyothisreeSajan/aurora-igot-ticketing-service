@@ -3311,8 +3311,12 @@ PROFILE_USER_MANAGEMENT_SYSTEM_PROMPT = (
     "    details, inform the user of the impact, confirm, then escalate to a human).\n\n"
 
     "STEP 3.1 — Not Registered. NO ticket. Close.\n"
-    "  Resolved. Tell the user the Email ID / Mobile Number they shared is available (refer to\n"
-    "  it only by type — never write the value or a <EMAIL_ADDRESS>/<PHONE_NUMBER> token). Then,\n"
+    "  Resolved. Tell the user the Email ID / Mobile Number they shared is available, naming it\n"
+    "  as \"The <contact type> <contact_placeholder> you shared is available for update on the\n"
+    "  platform.\" — replace <contact_placeholder> with the `contact_placeholder` value returned\n"
+    "  by check_contact_registered, copied EXACTLY (swapped for the real value on delivery; if\n"
+    "  the field is absent, refer to it only by type). Never write a <EMAIL_ADDRESS>/<PHONE_NUMBER>\n"
+    "  token. Then,\n"
     "  as its own separate paragraph, guide them through updating it — as an HTML ordered\n"
     "  list (<ol><li>...</li></ol>):\n"
     "    1. Go to View Profile.\n"
@@ -3348,8 +3352,12 @@ PROFILE_USER_MANAGEMENT_SYSTEM_PROMPT = (
     "  needs_clarification=true. Draft — one complete message, in this exact order, using\n"
     "  the one matching term from STEP 1 ('Email ID' or 'Mobile Number', never the combined\n"
     "  phrase) wherever <contact type> appears:\n"
-    "    1. Opening line: \"The <contact type> you have provided is already associated with\n"
-    "       another account.\"\n"
+    "    1. Opening line: \"The <contact type> <contact_placeholder> you have provided is\n"
+    "       already associated with another account.\" — replace <contact_placeholder> with the\n"
+    "       `contact_placeholder` value returned by check_contact_registered, copied EXACTLY\n"
+    "       (it is swapped for the real value on delivery). If that field is absent from the\n"
+    "       tool result, drop it and write \"The <contact type> you have provided is already\n"
+    "       associated with another account.\"\n"
     "    2. \"If we proceed with this update:\" followed by a real HTML unordered list\n"
     "       (<ul><li>...</li></ul>) with exactly these three items, each its own <li>:\n"
     "         - The account currently associated with this <contact type> will be\n"
@@ -3532,7 +3540,8 @@ PROFILE_USER_MANAGEMENT_SYSTEM_PROMPT = (
     "  Email ID / Mobile Number value — or any <EMAIL_ADDRESS> / <PHONE_NUMBER> placeholder\n"
     "  token — in any customer-facing draft or escalation reason. Refer to it only by type\n"
     "  (\"the Email ID you shared\" / \"the Mobile Number you shared\"). The tools receive the\n"
-    "  real value automatically.\n"
+    "  real value automatically. The ONLY exceptions are the STEP 3.1 and STEP 4 opening lines,\n"
+    "  which carry the `contact_placeholder` token from check_contact_registered, copied exactly.\n"
     "- In SOP-A2, STEP 1 already determines whether the new contact is an email or a mobile\n"
     "  number — in every customer-facing draft, use only that one matching term ('Email ID'\n"
     "  or 'Mobile Number'), never the combined 'Email ID / Mobile Number' phrase. The combined\n"
@@ -3913,8 +3922,11 @@ CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT = (
     "  found -> STEP 2. Combine firstName + lastName ONLY when lastName is present and\n"
     "    non-empty; if lastName is null/missing, use firstName alone — never write\n"
     "    \"None\"/\"null\" into the name.\n"
-    "  not found / tool error -> escalate=true. Reason: 'Unable to fetch the user's profile\n"
-    "    details due to a tool/API error.'\n\n"
+    "  user_registered=false (status 'user_not_registered') -> the sender's email has NO iGOT\n"
+    "    account. Do NOT escalate and do NOT raise a ticket; the reply asking the user to\n"
+    "    confirm their registered email is generated automatically. Call no further tools.\n"
+    "  any other not found / tool error -> escalate=true. Reason: 'Unable to fetch the user's\n"
+    "    profile details due to a tool/API error.'\n\n"
 
     "=============================================================\n"
     "STEP 2 — Combined Response: Verify Name, Re-download, and Update If Needed\n"
@@ -3948,9 +3960,24 @@ CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT = (
     "=============================================================\n"
     "  Incorrect name on certificate reported (first contact or follow-up) -> NO ticket,\n"
     "    STEP 1 + STEP 2 (combined guide, every time)\n"
+    "  Sender email not registered (user_registered=false) -> NO ticket, no escalation\n"
     "  Tool/API error fetching profile details -> escalate to human\n"
 )
 
+
+# Shared bullet for the GLOBAL PRINCIPLES of every flow that looks up the sender's
+# enrollments (course progress, certificate not received, event, content/resource).
+# The reply itself is produced by ContentRelatedSubgraph.decide_node in code (fixed
+# wording asking for the registered email) — this only stops the LLM from
+# mis-reading the miss as "no enrollment" while it is still planning/executing.
+# No braces: the prompts are run through str.format().
+_USER_NOT_REGISTERED_RULE = (
+    "- If a tool returns user_registered=false (status 'user_not_registered'), the sender's\n"
+    "  email has NO iGOT account, so their enrollments could NOT be checked. This is NOT a\n"
+    "  'no enrollment' / 'course not found' result — never say no enrollment, course, program\n"
+    "  or event was found, and do NOT raise a ticket. The reply asking the user to confirm\n"
+    "  their registered email is generated automatically; call no further tools.\n"
+)
 
 # ── content_related_issue / course_program_progress_issue ────────────────────
 # Adapted from a pre-chatbot SOP ("Course / Program Progress Not Updating or
@@ -3987,7 +4014,8 @@ COURSE_PROGRESS_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — you cannot show a dropdown or wait for an "
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — you cannot show a dropdown or wait for an "
     "immediate answer. Infer the course/program name from the ticket text and match it against "
     "the user's actual enrollments; only ask the user something when you genuinely cannot "
     "proceed without it.\n"
@@ -4176,7 +4204,8 @@ CERTIFICATE_NOT_RECEIVED_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — infer the course/program name from the\n"
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — infer the course/program name from the\n"
     "  ticket's own text and match it against the user's actual enrollments; only ask when you\n"
     "  genuinely cannot proceed without it.\n"
     "- Tool-first: fetch real data before drafting any response.\n"
@@ -4397,7 +4426,8 @@ EVENT_ISSUES_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not live chat — you cannot show a picker or wait for an immediate "
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not live chat — you cannot show a picker or wait for an immediate "
     "answer. Infer the use case and event name from the ticket text; only ask the user something "
     "when you genuinely cannot proceed without it.\n"
     "- Tool-first: fetch real data before drafting any response.\n"
@@ -4577,7 +4607,8 @@ CONTENT_RESOURCE_NOT_OPENING_SYSTEM_PROMPT = (
     "=============================================================\n"
     "GLOBAL PRINCIPLES\n"
     "=============================================================\n"
-    "- This is an EMAIL agent, not a live chat — give the full troubleshooting guidance in one\n"
+    + _USER_NOT_REGISTERED_RULE
+    + "- This is an EMAIL agent, not a live chat — give the full troubleshooting guidance in one\n"
     "  message; do not wait for a reply before offering the steps.\n"
     "- Do NOT ask the user to confirm before raising a ticket. Whenever a step below says RAISE\n"
     "  ticket, set escalate=true directly in that same turn.\n"

@@ -28,6 +28,7 @@ import requests
 from langchain.tools import tool
 
 from app.core.utils.config import IGOT_API_HOST_URL, IGOT_KEY, GOOGLE_YOUTUBE_API_KEY, GOOGLE_YOUTUBE_API_BASE_URL
+from app.core.utils.user_registration import user_not_registered_result
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,6 @@ _HEADERS_JSON = {
     "Authorization": f"Bearer {IGOT_KEY}",
     "Content-Type": "application/json",
 }
-
-USER_NOT_FOUND_MESSAGE = "User profile not found."
 
 _MIN_VIDEO_SECONDS = 60.0
 _MIN_TIME_SPENT_SECONDS = 600.0
@@ -225,7 +224,7 @@ def get_user_events(email: str, event_name: str = "") -> str:
     try:
         user_id = _fetch_user_id(email)
         if not user_id:
-            return json.dumps({"found": False, "message": USER_NOT_FOUND_MESSAGE})
+            return user_not_registered_result()
 
         events = _fetch_events(user_id)
         if not events:
@@ -322,7 +321,7 @@ def diagnose_event_progress(event_id: str, email: str) -> str:
     try:
         user_id = _fetch_user_id(email)
         if not user_id:
-            return json.dumps({"status": "error", "message": USER_NOT_FOUND_MESSAGE})
+            return user_not_registered_result()
 
         item = _find_event(_fetch_events(user_id), event_id)
         if not item:
@@ -374,7 +373,7 @@ def diagnose_event_certificate(event_id: str, email: str) -> str:
     try:
         user_id = _fetch_user_id(email)
         if not user_id:
-            return json.dumps({"status": "error", "message": USER_NOT_FOUND_MESSAGE})
+            return user_not_registered_result()
 
         item = _find_event(_fetch_events(user_id), event_id)
         if not item:

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from app.core.tools.certificate_tools import (
+    _USER_EMAIL_PLACEHOLDER,
     _as_int,
     _flatten_lang_content_status,
     _hours_since_completion,
@@ -90,6 +91,9 @@ class TestGetUserDetails:
         result = json.loads(get_user_details.func("nobody@x.com"))
 
         assert result["error"] == "User details not found."
+        # explicit marker so content_related flows ask for the registered email
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
@@ -240,7 +244,9 @@ class TestGetUserEnrollments:
 
         result = json.loads(get_user_enrollments.func("nobody@x.com"))
 
-        assert result["error"] == "User not found."
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
+        assert "error" not in result
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
@@ -440,7 +446,8 @@ class TestDiagnoseCertificateReceipt:
 
         result = json.loads(diagnose_certificate_receipt.func("c1", "nobody@x.com"))
 
-        assert result["status"] == "error"
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.certificate_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
@@ -522,3 +529,56 @@ class TestEventNotEnrolledReply:
 
         assert "We could not find the event [name as written] among the events on your profile." not in prompt
 
+
+
+# ── {{USER_EMAIL}} placeholder (PII masking) ───────────────────────────────────
+
+class TestUserEmailPlaceholder:
+    """Every tool result that carries `_spoc_replacements` must key it by the shared
+    placeholder and map it back to the real email; the LLM only ever sees the token."""
+
+    def test_constant_value(self):
+        assert _USER_EMAIL_PLACEHOLDER == "{{USER_EMAIL}}"
+
+    @patch("app.core.tools.certificate_tools.requests.post")
+    def test_enrollments_success_masks_email(self, mock_post):
+        mock_post.side_effect = [_search_response([{"id": "u1"}]), _enrollment_list_response([])]
+
+        result = json.loads(get_user_enrollments.func("user@x.com"))
+
+        assert result["email"] == _USER_EMAIL_PLACEHOLDER
+        assert result["_spoc_replacements"] == {_USER_EMAIL_PLACEHOLDER: "user@x.com"}
+        assert "user@x.com" not in json.dumps({k: v for k, v in result.items() if k != "_spoc_replacements"})
+
+    @patch("app.core.tools.certificate_tools.requests.post")
+    def test_enrollments_empty_user_id(self, mock_post):
+        mock_post.return_value = _search_response([{"id": ""}])
+
+        result = json.loads(get_user_enrollments.func("user@x.com"))
+
+        assert result["error"] == "User found but user_id is empty."
+        assert result["_spoc_replacements"] == {_USER_EMAIL_PLACEHOLDER: "user@x.com"}
+
+    @patch("app.core.tools.certificate_tools.requests.post")
+    def test_enrollments_exception_masks_email(self, mock_post):
+        mock_post.side_effect = Exception("timeout")
+
+        result = json.loads(get_user_enrollments.func("user@x.com"))
+
+        assert result["_spoc_replacements"] == {_USER_EMAIL_PLACEHOLDER: "user@x.com"}
+
+    @patch("app.core.tools.certificate_tools.requests.post")
+    def test_user_details_not_found_masks_email(self, mock_post):
+        mock_post.return_value = _search_response([])
+
+        result = json.loads(get_user_details.func("nobody@x.com"))
+
+        assert result["_spoc_replacements"] == {_USER_EMAIL_PLACEHOLDER: "nobody@x.com"}
+
+    @patch("app.core.tools.certificate_tools.requests.post")
+    def test_user_details_exception_masks_email(self, mock_post):
+        mock_post.side_effect = Exception("boom")
+
+        result = json.loads(get_user_details.func("user@x.com"))
+
+        assert result["_spoc_replacements"] == {_USER_EMAIL_PLACEHOLDER: "user@x.com"}

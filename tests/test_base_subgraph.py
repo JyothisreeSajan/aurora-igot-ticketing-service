@@ -152,6 +152,28 @@ class TestExecuteNode:
             "please update it to real.new@gov.in", "owner@gov.in", hint="<EMAIL_ADDRESS>"
         )
 
+    @pytest.mark.parametrize("extra_state, expected_email", [
+        ({"lookup_email": "registered@x.com"}, "registered@x.com"),  # body email wins over the sender
+        ({}, "sender@x.com"),                                          # no lookup_email -> sender
+    ])
+    @patch("app.core.graph.subgraphs.base_subgraph._llm_execute")
+    def test_tool_email_arg_uses_lookup_email_else_sender(self, mock_llm_execute, extra_state, expected_email):
+        mock_llm_with_tools = MagicMock()
+        mock_llm_execute.bind_tools.return_value = mock_llm_with_tools
+        mock_llm_with_tools.invoke.side_effect = [
+            AIMessage(content="", tool_calls=[{"name": "get_enrollments", "args": {"email": "<EMAIL_ADDRESS>"}, "id": "1"}]),
+            AIMessage(content="done"),
+        ]
+        mock_tool = MagicMock()
+        mock_tool.name = "get_enrollments"
+        mock_tool.invoke.return_value = '{"found": true}'
+
+        state = {"email": "sender@x.com", "message": "m", "plan": "p",
+                 "tool_results": [], "retry_count": 0, **extra_state}
+        _DummySubgraph(tools=[mock_tool]).execute_node(state)
+
+        mock_tool.invoke.assert_called_once_with({"email": expected_email})
+
     @patch("app.core.graph.subgraphs.base_subgraph._llm_execute")
     def test_multi_round_tool_calls_accumulate_results(self, mock_llm_execute):
         mock_llm_with_tools = MagicMock()
@@ -552,3 +574,96 @@ class TestExecuteNodeApiFailureFlag:
         tool.invoke.return_value = '{"error": "User not found."}'
 
         assert self._run(mock_llm_execute, "lookup", tool)["api_failure"] is False
+
+
+# ── _extract_body_emails ─────────────────────────────────────────────────────
+
+class TestExtractBodyEmails:
+    def test_returns_emails_in_order_of_appearance(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        msg = "I registered with first@x.com earlier, also second@y.org"
+        assert _extract_body_emails(msg) == ["first@x.com", "second@y.org"]
+
+    def test_ignores_ticket_payload_email_field(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        msg = '{"email": "sender@x.com", "body": "my id is real@x.com"}'
+        assert _extract_body_emails(msg) == ["real@x.com"]
+
+    def test_excludes_already_checked_case_insensitively(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        msg = "from Sender@X.com and body@x.com"
+        assert _extract_body_emails(msg, exclude=["sender@x.com"]) == ["body@x.com"]
+
+    def test_deduplicates(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        assert _extract_body_emails("a@x.com a@x.com A@X.com") == ["a@x.com"]
+
+    def test_skips_support_inbox_from_quoted_thread(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+        from app.core.utils.config import settings
+
+        msg = f"On Mon, {settings.ZOHO_FROM_ADDRESS} wrote: ... my email is me@x.com"
+        assert _extract_body_emails(msg) == ["me@x.com"]
+
+    def test_strips_trailing_sentence_period(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        assert _extract_body_emails("My email is me@x.com.") == ["me@x.com"]
+
+    def test_respects_limit(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        msg = " ".join(f"u{i}@x.com" for i in range(6))
+        assert len(_extract_body_emails(msg, limit=3)) == 3
+
+    @pytest.mark.parametrize("msg", ["", None, "no email here"])
+    def test_empty_when_nothing_found(self, msg):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_emails
+
+        assert _extract_body_emails(msg) == []
+
+
+# ── _extract_body_mobiles ────────────────────────────────────────────────────
+
+class TestExtractBodyMobiles:
+    @pytest.mark.parametrize("msg, expected", [
+        ("call me on 9876543210", ["9876543210"]),
+        ("call +91-9876543210", ["9876543210"]),
+        ("call +91 98765 43210", ["9876543210"]),
+        ("call 98765-43210", ["9876543210"]),
+        ("919876543210", ["9876543210"]),
+        ("9876543210 and 9876543210", ["9876543210"]),
+        ("first 9876543210 then 8123456789", ["9876543210", "8123456789"]),
+    ])
+    def test_extracts_and_normalises(self, msg, expected):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles(msg) == expected
+
+    @pytest.mark.parametrize("msg", [
+        "certificate no 19876543210123",   # inside a longer digit run
+        "ref 5876543210",                  # does not start 6-9
+        "id 987654321",                    # too short
+        "", None,
+    ])
+    def test_ignores_non_mobiles(self, msg):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles(msg) == []
+
+    def test_drops_ticket_payload_phone_fields(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        msg = '{"phone": "9876543210", "Mobile": "9123456780", "body": "reach me 8123456789"}'
+        assert _extract_body_mobiles(msg) == ["8123456789"]
+
+    def test_excludes_already_checked_and_respects_limit(self):
+        from app.core.graph.subgraphs.base_subgraph import _extract_body_mobiles
+
+        assert _extract_body_mobiles("9876543210 8123456789", exclude=["9876543210"]) == ["8123456789"]
+        msg = " ".join(f"98765432{i:02d}" for i in range(6))
+        assert len(_extract_body_mobiles(msg, limit=3)) == 3

@@ -11,7 +11,6 @@ import pytest
 
 from app.core.tools import event_tools
 from app.core.tools.event_tools import (
-    USER_NOT_FOUND_MESSAGE,
     _extract_time_spent_seconds,
     _extract_youtube_video_id,
     _is_youtube_embed_url,
@@ -87,11 +86,19 @@ class TestHelpers:
         assert _extract_time_spent_seconds({"lrcProgressDetails": "not json"}) is None
 
 
+def _assert_not_registered(out):
+    """Unknown email -> explicit user_not_registered signal (never an error / 'no event' result)."""
+    assert out["user_registered"] is False
+    assert out["status"] == "user_not_registered"
+    assert out["found"] is False
+    assert "error" not in out
+
+
 class TestGetUserEvents:
     def test_user_not_found(self):
         with patch.object(event_tools.requests, "post", return_value=_user([])):
             out = json.loads(get_user_events.invoke({"email": "a@b.c"}))
-        assert out == {"found": False, "message": USER_NOT_FOUND_MESSAGE}
+        _assert_not_registered(out)
 
     def test_lists_events(self):
         with patch.object(event_tools.requests, "post", return_value=_user([{"id": "u1"}])), \
@@ -386,7 +393,7 @@ class TestDiagnoseProgressExtra:
     def test_user_not_found(self):
         with patch.object(event_tools.requests, "post", return_value=_user([])):
             out = json.loads(diagnose_event_progress.invoke({"event_id": "do_1", "email": "a@b.c"}))
-        assert out == {"status": "error", "message": USER_NOT_FOUND_MESSAGE}
+        _assert_not_registered(out)
 
     def test_lookup_error(self):
         with patch.object(event_tools.requests, "post", side_effect=RuntimeError("down")):
@@ -450,7 +457,7 @@ class TestDiagnoseEventCertificate:
         assert _run_cert(events=[])["status"] == "not_enrolled"
 
     def test_user_not_found(self):
-        assert _run_cert(users=[]) == {"status": "error", "message": USER_NOT_FOUND_MESSAGE}
+        _assert_not_registered(_run_cert(users=[]))
 
     def test_lookup_error(self):
         with patch.object(event_tools.requests, "post", side_effect=Exception("boom")):

@@ -147,6 +147,67 @@ def _recover_new_contact(raw_message: str, owner_email: str, hint: str | None = 
     return _pick(_EMAIL_RE) or _pick(_MOBILE_RE)
 
 
+def _tool_email(state: TicketState) -> str:
+    """Email the tools look up: a registered email the user stated in the ticket body
+    (`lookup_email`, set by ContentRelatedSubgraph when the sender has no account),
+    otherwise the sender's own."""
+    return state.get("lookup_email") or state.get("email", "")
+
+
+def _extract_body_emails(raw_message: str, exclude: list[str] | None = None, limit: int = 3) -> list[str]:
+    """Emails the user wrote in the RAW (unmasked) ticket text, in order of appearance.
+
+    Used when the sender's own address has no iGOT account: the user often states the
+    email they registered with inside the body. Drops the ticket payload's own "email"
+    field, anything in `exclude` (already-checked addresses), the support inbox (it shows
+    up in quoted reply threads) and duplicates (case-insensitive).
+    """
+    from app.core.utils.config import settings
+
+    raw_message = _TICKET_EMAIL_FIELD_RE.sub('"email": ""', raw_message or "")
+    skip = {e.strip().lower() for e in (exclude or []) if e}
+    skip.add((settings.ZOHO_FROM_ADDRESS or "").strip().lower())
+
+    found: list[str] = []
+    for m in _EMAIL_RE.finditer(raw_message):
+        value = m.group(0).strip().rstrip(".")
+        key = value.lower()
+        if key in skip:
+            continue
+        skip.add(key)
+        found.append(value)
+        if len(found) >= limit:
+            break
+    return found
+
+
+# A standalone 10-digit Indian mobile (optional +91, one space/hyphen allowed after 5 digits): not part of a longer digit run, so
+# ticket / certificate / reference numbers are not picked up as phones.
+# The ticket payload's own phone/mobile fields (contact info, not user-written text).
+_TICKET_PHONE_FIELD_RE = re.compile(r'"(?:phone|mobile)"\s*:\s*"[^"]*"', re.IGNORECASE)
+_BODY_MOBILE_RE = re.compile(r"(?<!\d)(?:\+?91[-\s]?)?([6-9]\d{4}[-\s]?\d{5})(?!\d)")
+
+
+def _extract_body_mobiles(raw_message: str, exclude: list[str] | None = None, limit: int = 3) -> list[str]:
+    """10-digit mobiles the user wrote in the RAW ticket text, in order of appearance.
+
+    Counterpart of _extract_body_emails: normalised to the last 10 digits, skipping
+    anything in `exclude` (already-checked contacts) and duplicates. Only what the user
+    wrote counts — the ticket payload's own phone/mobile fields are dropped first.
+    """
+    skip = set(exclude or [])
+    found: list[str] = []
+    for m in _BODY_MOBILE_RE.finditer(_TICKET_PHONE_FIELD_RE.sub('"phone": ""', raw_message or "")):
+        value = re.sub(r"\D", "", m.group(1))
+        if value in skip:
+            continue
+        skip.add(value)
+        found.append(value)
+        if len(found) >= limit:
+            break
+    return found
+
+
 def _is_api_failure(result_str: str) -> bool:
     """True when a tool result reports a failed API call (an error/api_error payload), not a data miss."""
     try:
@@ -334,7 +395,7 @@ class BaseSubgraph(ABC):
                     # Securely inject real user email from state if the tool takes an email argument
                     if "email" in tool_args:
                         logger.info(f"[{self.CATEGORY}] secure tool email injection for tool='{tool_name}'")
-                        tool_args["email"] = state.get("email", "")
+                        tool_args["email"] = _tool_email(state)
 
                     # Recover the real new-contact value for tools that take `new_email` /
                     # `new_contact` — the LLM only saw a PII-masked message, so its value

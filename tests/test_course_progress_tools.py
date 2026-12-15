@@ -166,7 +166,8 @@ class TestGetUserCourseEnrollments:
         result = json.loads(get_user_course_enrollments.func("nobody@x.com"))
 
         assert result["found"] is False
-        assert result["message"] == USER_NOT_FOUND_MESSAGE
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.course_progress_tools.requests.post")
     def test_no_enrollments(self, mock_post):
@@ -368,7 +369,8 @@ class TestDiagnoseCourseProgress:
 
         result = json.loads(diagnose_course_progress.func("c1", "nobody@x.com"))
 
-        assert result["status"] == "error"
+        assert result["user_registered"] is False
+        assert result["status"] == "user_not_registered"
 
     @patch("app.core.tools.course_progress_tools.requests.post")
     def test_exception_is_handled(self, mock_post):
