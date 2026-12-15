@@ -92,6 +92,9 @@ from app.core.utils.mdo_lookup import find_mdo_contact, find_mdo_contact_by_chan
 logger = logging.getLogger(__name__)
 
 CONTENT_TYPE_JSON = "application/json"
+
+# Swapped for the real new Email ID / Mobile Number by notify_user (via _spoc_replacements).
+NEW_CONTACT_PLACEHOLDER = "{{NEW_CONTACT}}"
 USER_PROFILE_NOT_FOUND_MESSAGE = "User profile not found."
 USER_EMAIL_PLACEHOLDER = "{{USER_EMAIL}}"
 MDO_ADMIN_NAME_PLACEHOLDER = "{{MDO_ADMIN_NAME}}"
@@ -700,24 +703,28 @@ def check_contact_registered(new_contact: str) -> str:
         resp.raise_for_status()
         content = resp.json().get("result", {}).get("response", {}).get("content", [])
 
-        if not content:
-            return json.dumps({
-                "contact_type": "email" if is_email else "mobile",
-                "is_registered": False,
-            })
-
-        user = content[0]
-        return json.dumps({
+        result = {
             "contact_type": "email" if is_email else "mobile",
-            "is_registered": True,
-            "matched_user_id": user.get("id"),
-            "matched_rootOrgId": user.get("rootOrgId"),
-            "matched_rootOrgName": user.get("rootOrgName"),
-            "matched_status": user.get("status"),
-            # Stripped by the subgraph; notify_user swaps the token for the real value
-            # so the LLM never has to see or echo the PII-masked contact.
-            "_spoc_replacements": {"{{NEW_CONTACT}}": contact},
-        }, indent=2)
+            "is_registered": bool(content),
+        }
+        if content:
+            user = content[0]
+            result.update({
+                "matched_user_id": user.get("id"),
+                "matched_rootOrgId": user.get("rootOrgId"),
+                "matched_rootOrgName": user.get("rootOrgName"),
+                "matched_status": user.get("status"),
+            })
+        # Only expose the token when the contact is a real value. If recovery from the
+        # raw ticket text failed, `contact` is still a literal "<EMAIL_ADDRESS>" /
+        # "<PHONE_NUMBER>" placeholder, and swapping that in would put it in the reply.
+        if "<" not in contact:
+            # The LLM copies this token verbatim into the draft; notify_user swaps it
+            # for the real value, so the LLM never sees the PII-masked contact itself.
+            result["contact_placeholder"] = NEW_CONTACT_PLACEHOLDER
+            # Stripped by the subgraph before the LLM sees the result.
+            result["_spoc_replacements"] = {NEW_CONTACT_PLACEHOLDER: contact}
+        return json.dumps(result, indent=2)
     except Exception as e:
         logger.error(f"[profile_user_management_tools] check_contact_registered error: {e}")
         # Do NOT default is_registered to False here — that would be indistinguishable

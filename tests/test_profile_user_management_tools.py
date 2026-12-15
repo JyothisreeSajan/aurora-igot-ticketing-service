@@ -540,12 +540,53 @@ class TestCheckContactRegistered:
         assert result["_spoc_replacements"] == {"{{NEW_CONTACT}}": "9876543210"}
 
     @patch("app.core.tools.profile_user_management_tools.requests.post")
-    def test_not_registered_has_no_token(self, mock_post):
+    def test_registered_exposes_contact_placeholder_for_draft(self, mock_post):
+        mock_post.return_value = _search_response([{"id": "user-2"}])
+
+        result = json.loads(check_contact_registered.func("taken@x.com"))
+
+        assert result["contact_placeholder"] == "{{NEW_CONTACT}}"
+        assert "taken@x.com" not in json.dumps({k: v for k, v in result.items() if k != "_spoc_replacements"})
+
+    @patch("app.core.tools.profile_user_management_tools.requests.post")
+    def test_registered_mobile_exposes_contact_placeholder_for_draft(self, mock_post):
+        mock_post.return_value = _search_response([{"id": "user-3"}])
+
+        result = json.loads(check_contact_registered.func("9876543210"))
+
+        assert result["contact_type"] == "mobile"
+        assert result["contact_placeholder"] == "{{NEW_CONTACT}}"
+        assert "9876543210" not in json.dumps({k: v for k, v in result.items() if k != "_spoc_replacements"})
+
+    @patch("app.core.tools.profile_user_management_tools.requests.post")
+    def test_unrecovered_masked_mobile_is_not_exposed(self, mock_post):
+        mock_post.return_value = _search_response([{"id": "user-3"}])
+
+        result = json.loads(check_contact_registered.func("<PHONE_NUMBER>"))
+
+        assert "contact_placeholder" not in result
+        assert "_spoc_replacements" not in result
+
+    @patch("app.core.tools.profile_user_management_tools.requests.post")
+    def test_unrecovered_masked_contact_is_not_exposed(self, mock_post):
+        mock_post.return_value = _search_response([{"id": "user-2"}])
+
+        result = json.loads(check_contact_registered.func("<EMAIL_ADDRESS>"))
+
+        assert result["is_registered"] is True
+        assert "contact_placeholder" not in result
+        assert "_spoc_replacements" not in result
+
+    @patch("app.core.tools.profile_user_management_tools.requests.post")
+    def test_not_registered_exposes_contact_placeholder_but_no_match_details(self, mock_post):
         mock_post.return_value = _search_response([])
 
-        result = json.loads(check_contact_registered.func("free@x.com"))
+        result = json.loads(check_contact_registered.func("6238978118"))
 
-        assert "_spoc_replacements" not in result
+        assert result["is_registered"] is False
+        assert result["contact_placeholder"] == "{{NEW_CONTACT}}"
+        assert result["_spoc_replacements"] == {"{{NEW_CONTACT}}": "6238978118"}
+        assert "matched_user_id" not in result
 
     @patch("app.core.tools.profile_user_management_tools.requests.post")
     def test_not_registered(self, mock_post):
