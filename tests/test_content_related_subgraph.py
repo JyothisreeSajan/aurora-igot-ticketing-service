@@ -11,6 +11,8 @@ ProfileUserManagementSubgraph / RecognitionEngagementSubgraph).
 import json
 from unittest.mock import patch
 
+import pytest
+
 from app.core.graph.subgraphs.content_related_subgraph import ContentRelatedSubgraph
 from app.core.tools.certificate_tools import get_certificate_not_received_tools
 from app.core.tools.content_resource_tools import get_content_resource_tools
@@ -28,6 +30,14 @@ from app.core.utils.prompt_templates import (
     RATING_FEEDBACK_ISSUE_SYSTEM_PROMPT,
     STUB_SUBGRAPH_SYSTEM_PROMPT,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_registration_lookup():
+    """decide_node looks up emails/mobiles found in the ticket body. Never let a test hit
+    the real iGOT API: default to "not registered"; tests that care patch it themselves."""
+    with patch("app.core.graph.subgraphs.content_related_subgraph.find_registered_user", return_value=None):
+        yield
 
 
 def _tool_result(tool, summary_dict):
