@@ -9,17 +9,23 @@ ProfileUserManagementSubgraph / RecognitionEngagementSubgraph).
 """
 
 import json
+import time
 from unittest.mock import patch
 
 import pytest
 
-from app.core.graph.subgraphs.content_related_subgraph import ContentRelatedSubgraph
+from app.core.graph.subgraphs.content_related_subgraph import (
+    ContentRelatedSubgraph,
+    _strip_quoted_reply,
+    _user_authored_text,
+)
 from app.core.tools.certificate_tools import get_certificate_not_received_tools
 from app.core.tools.content_resource_tools import get_content_resource_tools
 from app.core.tools.course_progress_tools import get_course_progress_tools
 from app.core.tools.enrolment_tools import get_enrolment_tools
 from app.core.tools.event_tools import get_event_tools
 from app.core.tools.stub_tools import get_stub_tools
+from app.core.utils.config import settings
 from app.core.utils.prompt_templates import (
     CERTIFICATE_NAME_ISSUE_SYSTEM_PROMPT,
     CERTIFICATE_NOT_RECEIVED_SYSTEM_PROMPT,
@@ -752,3 +758,241 @@ class TestCertificateNameIssueUnregistered:
         with patch.object(helpers, "get_user_details") as tool:
             tool.invoke.return_value = '{"error": "User details not found.", "status": "user_not_registered", "user_registered": false}'
             assert helpers.fetch_user_info("nobody@example.com") == (False, "")
+
+
+# ── Contacts are taken only from what the USER wrote ─────────────────────────
+# graph_router sends `json.dumps` of the Zoho ticket as the message: the user's incoming
+# mails (role "user") and our own replies (role "agent"), newlines as backslash-n.
+
+_SENDER = "sender@x.com"
+_REAL = "real@x.com"
+_QUOTED = "quoted-from-us@x.com"
+_SUPPORT = settings.ZOHO_FROM_ADDRESS
+_SUBJECT = "Fwd: certificate issue"
+_COMPLAINT = "my certificate is missing"
+_EARLIER_MAIL = f"old mail, write to {_QUOTED}"
+_NOT_REGISTERED_RESULT = {"found": False, "status": "user_not_registered", "user_registered": False, "message": "x"}
+_FIND_USER = "app.core.graph.subgraphs.content_related_subgraph.find_registered_user"
+
+# Headers a mail client puts above the earlier mail it quotes (address wrapped onto its own lines).
+_GMAIL_HEADER = f"On Mon, 21 Dec, 2026, 10:31 am Mission Karmayogi, <\n{_SUPPORT}\n> wrote:"
+_ZOHO_HEADER = f'---- on Fri, 18 Dec 2026 10:16:25 +0530\n"KB IGOT"<\n{_SUPPORT}\n>\nwrote ----'
+
+
+def _ticket_message(threads, **fields):
+    return json.dumps({"email_threads": threads, **fields})
+
+
+def _user(content):
+    return {"role": "user", "author": "Sender (User)", "content": content}
+
+
+def _agent(content):
+    return {"role": "agent", "author": "Agent (Agent)", "content": content}
+
+
+def _user_text(threads, **fields):
+    return _user_authored_text(_ticket_message(threads, **fields))
+
+
+# A forward whose addresses sit on their own lines, our earlier reply (with the "n" an old
+# bug glued onto the support inbox), and a user reply that quotes our follow-up underneath.
+_FORWARD = (
+    f"---------- Forwarded message ---------\nFrom:\nSender Name\n<\n{_SENDER}\n>\n"
+    f"Date: Thu, 17 Dec, 2026, 12:03 pm\nSubject: certificate issue\nTo:  <\n{_SUPPORT}\n>\n"
+    "i learned the course at the portal\nbut certificate is not issued."
+)
+_AGENT_DRAFT = (
+    f"Hi Sir/Ma'am,\nAs per our records, the email address\nn{_SUPPORT}\n"
+    "mentioned in your email, is not registered in our system."
+)
+_USER_REPLY_QUOTING_US = f"{_COMPLAINT}\n{_GMAIL_HEADER}\n{_EARLIER_MAIL}"
+
+
+class TestStripQuotedReply:
+    @pytest.mark.parametrize("header", [
+        pytest.param(_GMAIL_HEADER, id="gmail-address-wrapped"),
+        pytest.param(_ZOHO_HEADER, id="zoho"),
+        pytest.param("   on mon, 1 jan 2026 a@b.c WROTE:", id="indented-and-any-case"),
+        pytest.param(f"\n\n{_GMAIL_HEADER}", id="blank-lines-before-header"),
+    ])
+    def test_cuts_the_quoted_mail_below_the_header(self, header):
+        assert _strip_quoted_reply(f"{_COMPLAINT}\n{header}\n{_EARLIER_MAIL}") == _COMPLAINT
+
+    def test_header_on_the_first_line_leaves_nothing(self):
+        assert _strip_quoted_reply(f"{_GMAIL_HEADER}\n{_EARLIER_MAIL}") == ""
+
+    @pytest.mark.parametrize("mail", [
+        pytest.param("", id="empty"),
+        pytest.param("no quote here", id="no-header"),
+        pytest.param("---------- Forwarded message ---------\nFrom: <a@b.c>", id="forward"),
+        pytest.param("I tried On Monday and support wrote: try again", id="On-not-at-line-start"),
+        pytest.param("On " + "x" * 300 + " wrote:", id="header-longer-than-limit"),
+        pytest.param("---- on Fri wrote", id="zoho-header-without-closing-dashes"),
+    ])
+    def test_leaves_other_text_alone(self, mail):
+        assert _strip_quoted_reply(mail) == mail
+
+    @pytest.mark.parametrize("filler", ["\n", " \n"])
+    def test_long_run_of_blank_lines_is_not_slow(self, filler):
+        mail = _COMPLAINT + filler * 40_000
+        start = time.perf_counter()
+
+        assert _strip_quoted_reply(mail) == mail
+        assert time.perf_counter() - start < 2   # quadratic backtracking took ~15 s here
+
+
+class TestUserAuthoredText:
+    def test_keeps_user_mails_decoded(self):
+        out = _user_text([_user("my id is\nreal@x.com\nthanks")])
+
+        assert "\\" not in out
+        assert out.splitlines() == ["my id is", "real@x.com", "thanks"]
+
+    def test_joins_user_mails_and_skips_empty_ones(self):
+        assert _user_text([_user("first"), _user(""), _user(None), _user("second")]) == "first\nsecond"
+
+    def test_non_text_mail_content_is_read_as_text(self):
+        assert _user_text([_user(12345)]) == "12345"
+
+    def test_drops_agent_mails(self):
+        out = _user_text([_user(_COMPLAINT), _agent("agent-mail@x.com")])
+
+        assert out == _COMPLAINT
+
+    @pytest.mark.parametrize("key", ["email", "Email", "phone", "mobile"])
+    def test_drops_the_senders_own_contact_fields(self, key):
+        out = _user_text([_user(_COMPLAINT)], **{key: "leaked-contact", "contact": {key: "nested-leak"}})
+
+        assert out == _COMPLAINT
+
+    def test_keeps_subject_and_description(self):
+        out = _user_text([], subject=_SUBJECT, description="body from desc@x.com")
+
+        assert out.splitlines() == [_SUBJECT, "body from desc@x.com"]
+
+    def test_reads_nested_lists_and_dicts_and_ignores_numbers_and_nulls(self):
+        out = _user_text(
+            [], attachments=[["a@x.com"], [["deep@x.com"]]], count=3, ratio=1.5, flag=True, nothing=None,
+            extra={"note": "n@x.com", "size": 7},
+        )
+
+        assert out.splitlines() == ["a@x.com", "deep@x.com", "n@x.com"]
+
+    @pytest.mark.parametrize("threads", [
+        pytest.param(None, id="null"),
+        pytest.param([], id="empty"),
+        pytest.param(["junk", 5, None], id="not-dicts"),
+        pytest.param([{"content": "mail without a role"}], id="no-role"),
+        pytest.param([{"role": "user", "content": None}], id="no-content"),
+    ])
+    def test_odd_email_threads_give_nothing(self, threads):
+        assert _user_text(threads) == ""
+
+    @pytest.mark.parametrize("msg", ["my email is a@x.com", '{"broken": ', "12345", '"just a string"', '["a@x.com"]'])
+    def test_not_a_json_object_is_returned_unchanged(self, msg):
+        assert _user_authored_text(msg) == msg
+
+    @pytest.mark.parametrize("msg", [None, ""])
+    def test_empty(self, msg):
+        assert _user_authored_text(msg) == ""
+
+    def test_cuts_the_quoted_earlier_mail(self):
+        assert _user_text([_user(_USER_REPLY_QUOTING_US)]) == _COMPLAINT
+
+    def test_cuts_the_quoted_earlier_mail_in_the_description_too(self):
+        out = _user_text([], description=f"my id {_REAL}\n{_GMAIL_HEADER}\n{_EARLIER_MAIL}")
+
+        assert out == f"my id {_REAL}"
+
+    def test_keeps_a_forwarded_message(self):
+        out = _user_text([_user(_FORWARD)])
+
+        assert _SENDER in out and "certificate is not issued." in out
+
+
+class TestBodyContactsOnlyFromUserMails:
+    def _first(self, message, lookup=lambda contact: None):
+        checked = [_SENDER]
+        with patch(_FIND_USER, side_effect=lookup) as find:
+            found = ContentRelatedSubgraph._first_registered_body_contact({"message": message}, checked)
+        return found, checked, find
+
+    def _ticket_like_the_bug_report(self):
+        return _ticket_message(
+            [_user(_FORWARD), _agent(_AGENT_DRAFT), _user(_USER_REPLY_QUOTING_US)],
+            email=_SENDER, subject=_SUBJECT,
+        )
+
+    def test_our_own_mails_and_the_forward_headers_give_nothing_to_check(self):
+        found, checked, find = self._first(self._ticket_like_the_bug_report())
+
+        assert found is None
+        assert checked == [_SENDER]
+        find.assert_not_called()
+
+    def test_registered_email_the_user_wrote_is_looked_up_exactly_as_written(self):
+        msg = _ticket_message([_user(f"I registered with\n{_REAL}\nplease check")], email=_SENDER)
+
+        found, checked, find = self._first(msg, lookup=lambda contact: {"id": "u1"})
+
+        find.assert_called_once_with(_REAL)
+        assert found == (_REAL, {"id": "u1"})
+        assert checked == [_SENDER, _REAL]
+
+    def test_address_that_only_appears_in_our_mail_is_never_looked_up(self):
+        msg = _ticket_message([_user(_COMPLAINT), _agent(f"write to agent-said@x.com\nn{_SUPPORT}")], email=_SENDER)
+
+        _, checked, find = self._first(msg)
+
+        find.assert_not_called()
+        assert checked == [_SENDER]
+
+    def test_only_the_mobile_the_user_wrote_is_looked_up(self):
+        msg = _ticket_message(
+            [_user("call me on 9876543210"), _agent("our team will call 9123456780")],
+            email=_SENDER, phone="9000000001",
+        )
+
+        _, checked, find = self._first(msg)
+
+        assert [call.args[0] for call in find.call_args_list] == ["9876543210"]
+        assert checked == [_SENDER, "9876543210"]
+
+    def test_plain_text_message_is_still_searched(self):
+        found, _, find = self._first(f"my registered email is {_REAL}", lookup=lambda contact: {"id": "u1"})
+
+        find.assert_called_once_with(_REAL)
+        assert found == (_REAL, {"id": "u1"})
+
+    def test_decide_asks_about_the_sender_not_a_garbled_support_address(self):
+        state = {
+            "ticket_id": "t1", "email": _SENDER, "sub_category": "certificate_not_received",
+            "message": self._ticket_like_the_bug_report(),
+            "tool_results": [_tool_result("get_user_enrollments", _NOT_REGISTERED_RESULT)],
+            "retry_count": 0, "graph_plan": [],
+        }
+        with patch(_FIND_USER, return_value=None) as find, \
+                patch.object(ContentRelatedSubgraph, "_item_name_missing", return_value=False):
+            out = ContentRelatedSubgraph().decide_node(state)
+
+        find.assert_not_called()
+        assert out["checked_contacts"] == [_SENDER]
+        draft = out["resolution_draft"]
+        assert _SENDER in draft and "is not registered in our system" in draft
+        assert "nmission" not in draft
+
+    def test_the_item_name_check_still_sees_our_own_mails(self):
+        """Only the contact search ignores our replies; the LLM nodes read the whole ticket."""
+        state = {
+            "ticket_id": "t1", "email": _SENDER, "sub_category": "course_program_progress_issue",
+            "message": _ticket_message([_user("progress is stuck"), _agent("Please tell us the course name")]),
+        }
+        with patch("app.core.graph.subgraphs.content_related_subgraph._llm") as llm:
+            llm.model = "m"
+            llm.invoke.return_value.content = '{"name_mentioned": false}'
+            llm.invoke.return_value.usage_metadata = {}
+            assert ContentRelatedSubgraph()._item_name_missing(state) is True
+
+        sent_to_llm = llm.invoke.call_args.args[0][1].content
+        assert "progress is stuck" in sent_to_llm and "Please tell us the course name" in sent_to_llm
