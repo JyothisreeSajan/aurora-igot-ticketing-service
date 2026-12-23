@@ -777,6 +777,10 @@ _FIND_USER = "app.core.graph.subgraphs.content_related_subgraph.find_registered_
 # Headers a mail client puts above the earlier mail it quotes (address wrapped onto its own lines).
 _GMAIL_HEADER = f"On Mon, 21 Dec, 2026, 10:31 am Mission Karmayogi, <\n{_SUPPORT}\n> wrote:"
 _ZOHO_HEADER = f'---- on Fri, 18 Dec 2026 10:16:25 +0530\n"KB IGOT"<\n{_SUPPORT}\n>\nwrote ----'
+_OUTLOOK_HEADER = (
+    f"From:\nMission Karmayogi <\n{_SUPPORT}\n>\nSent:\n23 December 2026 18:41\n"
+    f"To:\nSender Name <\n{_SENDER}\n>\nSubject:\nRe:[## 488294 ##] course progress issue."
+)
 
 
 def _ticket_message(threads, **fields):
@@ -815,6 +819,12 @@ class TestStripQuotedReply:
         pytest.param(_ZOHO_HEADER, id="zoho"),
         pytest.param("   on mon, 1 jan 2026 a@b.c WROTE:", id="indented-and-any-case"),
         pytest.param(f"\n\n{_GMAIL_HEADER}", id="blank-lines-before-header"),
+        pytest.param(_OUTLOOK_HEADER, id="outlook-from-sent-to-subject"),
+        pytest.param("from: a@b.c\nsent: Monday", id="outlook-any-case"),
+        pytest.param("-----Original Message-----\nFrom: a@b.c", id="outlook-original-message"),
+        pytest.param("---------- Forwarded message ---------\nFrom: <a@b.c>", id="gmail-forward"),
+        pytest.param("   ---------- forwarded message ----------", id="forward-indented-and-any-case"),
+        pytest.param("-------- Forwarded Message --------\nSubject: x", id="thunderbird-forward"),
     ])
     def test_cuts_the_quoted_mail_below_the_header(self, header):
         assert _strip_quoted_reply(f"{_COMPLAINT}\n{header}\n{_EARLIER_MAIL}") == _COMPLAINT
@@ -825,10 +835,13 @@ class TestStripQuotedReply:
     @pytest.mark.parametrize("mail", [
         pytest.param("", id="empty"),
         pytest.param("no quote here", id="no-header"),
-        pytest.param("---------- Forwarded message ---------\nFrom: <a@b.c>", id="forward"),
+        pytest.param("I forwarded message a@b.c to you", id="forwarded-message-without-dashes"),
         pytest.param("I tried On Monday and support wrote: try again", id="On-not-at-line-start"),
         pytest.param("On " + "x" * 300 + " wrote:", id="header-longer-than-limit"),
         pytest.param("---- on Fri wrote", id="zoho-header-without-closing-dashes"),
+        pytest.param("Mail from: HR\nsent: yesterday", id="From-not-at-line-start"),
+        pytest.param("From: a@b.c\nDate: Monday\nSubject: x", id="from-without-sent"),
+        pytest.param("From: " + "x" * 400 + "\nSent: Monday", id="from-header-longer-than-limit"),
     ])
     def test_leaves_other_text_alone(self, mail):
         assert _strip_quoted_reply(mail) == mail
@@ -905,10 +918,37 @@ class TestUserAuthoredText:
 
         assert out == f"my id {_REAL}"
 
-    def test_keeps_a_forwarded_message(self):
-        out = _user_text([_user(_FORWARD)])
+    def test_cuts_a_forwarded_message_with_its_from_and_to_lines(self):
+        out = _user_text([_user(f"{_COMPLAINT}\n{_FORWARD}")])
 
-        assert _SENDER in out and "certificate is not issued." in out
+        assert out == _COMPLAINT
+
+    def test_a_mail_that_is_only_a_forward_gives_nothing(self):
+        assert _user_text([_user(_FORWARD)]) == ""
+
+    def test_cuts_the_outlook_quoted_mail_with_its_from_and_to_lines(self):
+        out = _user_text([_user(f"{_COMPLAINT}\n{_OUTLOOK_HEADER}\n{_EARLIER_MAIL}")])
+
+        assert out == _COMPLAINT
+
+    @pytest.mark.parametrize("stray", ["Ma\\’am", "a\\ b"])
+    def test_a_stray_backslash_does_not_stop_the_ticket_being_decoded(self, stray):
+        # Not valid JSON ("\’"): used to fall back to the raw dump, gluing "n" onto emails
+        # and reading our own mails.
+        msg = (
+            '{"email_threads": [{"role": "user", "content": "hi ' + stray + '\\nreal@x.com"},'
+            ' {"role": "agent", "content": "agent-mail@x.com"}]}'
+        )
+
+        out = _user_authored_text(msg)
+
+        assert out.splitlines()[-1] == "real@x.com"
+        assert "agent-mail@x.com" not in out
+
+    def test_valid_escapes_are_kept_when_a_stray_backslash_is_repaired(self):
+        msg = '{"email_threads": [{"role": "user", "content": "q \\"x\\" \\\\ \\u2019 Ma\\’am\\nreal@x.com"}]}'
+
+        assert _user_authored_text(msg) == 'q "x" \\ \u2019 Ma’am\nreal@x.com'
 
 
 class TestBodyContactsOnlyFromUserMails:
@@ -939,6 +979,25 @@ class TestBodyContactsOnlyFromUserMails:
         find.assert_called_once_with(_REAL)
         assert found == (_REAL, {"id": "u1"})
         assert checked == [_SENDER, _REAL]
+
+    @pytest.mark.parametrize("support_inbox", [_SUPPORT, "other-inbox@x.com", ""], ids=["default", "other", "unset"])
+    @pytest.mark.parametrize("stray_backslash", [False, True], ids=["valid-json", "stray-backslash"])
+    def test_outlook_quoted_from_and_to_are_never_looked_up(self, support_inbox, stray_backslash):
+        # The quoted mail's From is our inbox: it must be ignored whatever ZOHO_FROM_ADDRESS is
+        # set to (UAT may differ), and whether or not the ticket dump is valid JSON.
+        msg = _ticket_message(
+            [_user(_COMPLAINT), _agent(_AGENT_DRAFT),
+             _user(f"Course name is X\n{_OUTLOOK_HEADER}\nHi Sir/Ma’am,\n{_EARLIER_MAIL}")],
+            email=_SENDER,
+        )
+        if stray_backslash:
+            msg = msg.replace("\\u2019", "\\’")
+
+        with patch.object(settings, "ZOHO_FROM_ADDRESS", support_inbox):
+            _, checked, find = self._first(msg)
+
+        find.assert_not_called()
+        assert checked == [_SENDER]
 
     def test_address_that_only_appears_in_our_mail_is_never_looked_up(self):
         msg = _ticket_message([_user(_COMPLAINT), _agent(f"write to agent-said@x.com\nn{_SUPPORT}")], email=_SENDER)

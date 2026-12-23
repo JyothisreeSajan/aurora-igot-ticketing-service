@@ -152,25 +152,39 @@ _SENDER_CONTACT_KEYS = {"email", "phone", "mobile"}
 # Where a user's reply starts quoting an earlier mail (ours), e.g.
 #   "On Mon, 21 Dec, 2026, 10:31 am Mission Karmayogi, <x@y.gov.in> wrote:"   (Gmail)
 #   "---- on Fri, 18 Dec 2026 10:16:25 +0530 "KB IGOT"<x@y.gov.in> wrote ----" (Zoho)
-# The address can wrap onto its own lines, so the header may span several lines.
-# "---------- Forwarded message ---------" does not match, so forwards are still read.
+#   "From: Mission Karmayogi <x@y.gov.in>\nSent: 23 December 2026 18:41\nTo: ...\nSubject: ..."  (Outlook)
+#   "-----Original Message-----"                                                  (older Outlook)
+#   "---------- Forwarded message ---------"                                      (Gmail forward)
+# The address can wrap onto its own lines, so the header may span several lines. Everything
+# from the header down is the quoted or forwarded mail, so its From/Sent/Date/To/Subject
+# lines and body are never read for contacts.
 # Anchored to the start of a line with `[ \t]*` (not `\s*`) so a long run of blank lines
 # cannot make the search quadratic.
 _QUOTED_REPLY_RE = re.compile(
-    r"^[ \t]*(?:On\s.{0,200}?\swrote:|-{2,}[ \t]*on\s.{0,200}?wrote[ \t]*-{2,})",
+    r"^[ \t]*(?:"
+    r"On\s.{0,200}?\swrote:"
+    r"|-{2,}[ \t]*on\s.{0,200}?wrote[ \t]*-{2,}"
+    r"|-{2,}[ \t]*Original[ \t]+Message[ \t]*-{2,}"
+    r"|-{2,}[ \t]*Forwarded[ \t]+message[ \t]*-{2,}"
+    r"|From:.{0,300}?\n[ \t]*Sent:"
+    r")",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 
+# A JSON string may only escape one of these; any other backslash (e.g. "Ma\’am") makes the
+# whole ticket dump invalid JSON. Matches a valid escape pair (kept) or a stray backslash (dropped).
+_JSON_ESCAPE_RE = re.compile(r'\\(["\\/bfnrtu])|\\')
+
 
 def _strip_quoted_reply(text: str) -> str:
-    """The part of a user's mail above the quoted earlier mail."""
+    """The part of a user's mail above the quoted earlier mail or forwarded message."""
     m = _QUOTED_REPLY_RE.search(text)
     return text[:m.start()].rstrip() if m else text
 
 
 def _user_thread_texts(threads) -> list[str]:
     """The user's own mails (role "user") from an `email_threads` list, each cut above any
-    quoted earlier mail. Our agent replies are skipped."""
+    quoted or forwarded mail. Our agent replies are skipped."""
     return [
         _strip_quoted_reply(str(thread.get("content") or ""))
         for thread in threads or []
@@ -202,14 +216,19 @@ def _user_authored_text(raw_message: str | None) -> str:
     the two characters backslash-n. A regex over that text glues the "n" onto the next email
     ("<\\nmission@x.gov.in" -> "nmission@x.gov.in"), so the JSON is decoded first. From the
     decoded ticket this keeps the user's incoming mails (role "user", cut above any quoted
-    earlier mail), the subject and the description; it drops our agent replies and the
+    or forwarded mail), the subject and the description; it drops our agent replies and the
     sender's own email/phone fields. Anything that isn't a JSON object (plain text) is
     returned unchanged. Never used to build LLM prompts.
     """
     if not raw_message:
         return ""
     try:
-        data = json.loads(raw_message)
+        try:
+            data = json.loads(raw_message)
+        except ValueError:
+            # One stray backslash must not drop us to the raw text, where "\n" glues an "n"
+            # onto the next email and our own mails are read too.
+            data = json.loads(_JSON_ESCAPE_RE.sub(lambda m: m.group(0) if m.group(1) else "", raw_message))
     except (TypeError, ValueError):
         return raw_message
     if not isinstance(data, dict):
