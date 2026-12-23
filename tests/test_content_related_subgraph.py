@@ -768,6 +768,9 @@ _SENDER = "sender@x.com"
 _REAL = "real@x.com"
 _QUOTED = "quoted-from-us@x.com"
 _SUPPORT = settings.ZOHO_FROM_ADDRESS
+_SUBJECT = "Fwd: certificate issue"
+_COMPLAINT = "my certificate is missing"
+_EARLIER_MAIL = f"old mail, write to {_QUOTED}"
 _NOT_REGISTERED_RESULT = {"found": False, "status": "user_not_registered", "user_registered": False, "message": "x"}
 _FIND_USER = "app.core.graph.subgraphs.content_related_subgraph.find_registered_user"
 
@@ -803,19 +806,21 @@ _AGENT_DRAFT = (
     f"Hi Sir/Ma'am,\nAs per our records, the email address\nn{_SUPPORT}\n"
     "mentioned in your email, is not registered in our system."
 )
-_USER_REPLY_QUOTING_US = f"thanks, resolved.\n{_GMAIL_HEADER}\nFinal follow-up, write to {_QUOTED}"
+_USER_REPLY_QUOTING_US = f"{_COMPLAINT}\n{_GMAIL_HEADER}\n{_EARLIER_MAIL}"
 
 
 class TestStripQuotedReply:
-    @pytest.mark.parametrize("mail, expected", [
-        pytest.param(f"thanks\n{_GMAIL_HEADER}\nold {_QUOTED}", "thanks", id="gmail-address-wrapped"),
-        pytest.param(f"id: {_REAL}\n{_ZOHO_HEADER}\nold {_QUOTED}", f"id: {_REAL}", id="zoho"),
-        pytest.param("thanks\n   on mon, 1 jan 2026 a@b.c WROTE:\nold", "thanks", id="indented-and-any-case"),
-        pytest.param(f"thanks\n\n\n{_GMAIL_HEADER}\nold", "thanks", id="blank-lines-before-header"),
-        pytest.param(f"{_GMAIL_HEADER}\nold", "", id="header-on-the-first-line"),
+    @pytest.mark.parametrize("header", [
+        pytest.param(_GMAIL_HEADER, id="gmail-address-wrapped"),
+        pytest.param(_ZOHO_HEADER, id="zoho"),
+        pytest.param("   on mon, 1 jan 2026 a@b.c WROTE:", id="indented-and-any-case"),
+        pytest.param(f"\n\n{_GMAIL_HEADER}", id="blank-lines-before-header"),
     ])
-    def test_cuts_at_the_quoted_header(self, mail, expected):
-        assert _strip_quoted_reply(mail) == expected
+    def test_cuts_the_quoted_mail_below_the_header(self, header):
+        assert _strip_quoted_reply(f"{_COMPLAINT}\n{header}\n{_EARLIER_MAIL}") == _COMPLAINT
+
+    def test_header_on_the_first_line_leaves_nothing(self):
+        assert _strip_quoted_reply(f"{_GMAIL_HEADER}\n{_EARLIER_MAIL}") == ""
 
     @pytest.mark.parametrize("mail", [
         pytest.param("", id="empty"),
@@ -830,7 +835,7 @@ class TestStripQuotedReply:
 
     @pytest.mark.parametrize("filler", ["\n", " \n"])
     def test_long_run_of_blank_lines_is_not_slow(self, filler):
-        mail = "hello" + filler * 40_000
+        mail = _COMPLAINT + filler * 40_000
         start = time.perf_counter()
 
         assert _strip_quoted_reply(mail) == mail
@@ -851,20 +856,20 @@ class TestUserAuthoredText:
         assert _user_text([_user(12345)]) == "12345"
 
     def test_drops_agent_mails(self):
-        out = _user_text([_user("hello"), _agent("agent-mail@x.com")])
+        out = _user_text([_user(_COMPLAINT), _agent("agent-mail@x.com")])
 
-        assert out == "hello"
+        assert out == _COMPLAINT
 
     @pytest.mark.parametrize("key", ["email", "Email", "phone", "mobile"])
     def test_drops_the_senders_own_contact_fields(self, key):
-        out = _user_text([_user("hi")], **{key: "leaked-contact", "contact": {key: "nested-leak"}})
+        out = _user_text([_user(_COMPLAINT)], **{key: "leaked-contact", "contact": {key: "nested-leak"}})
 
-        assert out == "hi"
+        assert out == _COMPLAINT
 
     def test_keeps_subject_and_description(self):
-        out = _user_text([], subject="Fwd: certificate issue", description="body from desc@x.com")
+        out = _user_text([], subject=_SUBJECT, description="body from desc@x.com")
 
-        assert out.splitlines() == ["Fwd: certificate issue", "body from desc@x.com"]
+        assert out.splitlines() == [_SUBJECT, "body from desc@x.com"]
 
     def test_reads_nested_lists_and_dicts_and_ignores_numbers_and_nulls(self):
         out = _user_text(
@@ -893,10 +898,10 @@ class TestUserAuthoredText:
         assert _user_authored_text(msg) == ""
 
     def test_cuts_the_quoted_earlier_mail(self):
-        assert _user_text([_user(_USER_REPLY_QUOTING_US)]) == "thanks, resolved."
+        assert _user_text([_user(_USER_REPLY_QUOTING_US)]) == _COMPLAINT
 
     def test_cuts_the_quoted_earlier_mail_in_the_description_too(self):
-        out = _user_text([], description=f"my id {_REAL}\n{_GMAIL_HEADER}\nold {_QUOTED}")
+        out = _user_text([], description=f"my id {_REAL}\n{_GMAIL_HEADER}\n{_EARLIER_MAIL}")
 
         assert out == f"my id {_REAL}"
 
@@ -916,7 +921,7 @@ class TestBodyContactsOnlyFromUserMails:
     def _ticket_like_the_bug_report(self):
         return _ticket_message(
             [_user(_FORWARD), _agent(_AGENT_DRAFT), _user(_USER_REPLY_QUOTING_US)],
-            email=_SENDER, subject="Fwd: certificate issue",
+            email=_SENDER, subject=_SUBJECT,
         )
 
     def test_our_own_mails_and_the_forward_headers_give_nothing_to_check(self):
@@ -936,7 +941,7 @@ class TestBodyContactsOnlyFromUserMails:
         assert checked == [_SENDER, _REAL]
 
     def test_address_that_only_appears_in_our_mail_is_never_looked_up(self):
-        msg = _ticket_message([_user("hello"), _agent(f"write to agent-said@x.com\nn{_SUPPORT}")], email=_SENDER)
+        msg = _ticket_message([_user(_COMPLAINT), _agent(f"write to agent-said@x.com\nn{_SUPPORT}")], email=_SENDER)
 
         _, checked, find = self._first(msg)
 
