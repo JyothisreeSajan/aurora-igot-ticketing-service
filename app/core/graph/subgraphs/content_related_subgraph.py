@@ -52,6 +52,7 @@ specialist via STUB_SUBGRAPH_SYSTEM_PROMPT, same as before.
 
 import json
 import logging
+import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -137,6 +138,83 @@ _ITEM_NAME_CHECK_SYSTEM = (
     "Generic words alone ('my course', 'the program', 'a certificate') do NOT count. "
     "Reply with only JSON: {\"name_mentioned\": true} or {\"name_mentioned\": false}."
 )
+
+
+# ── Contacts the USER wrote ──────────────────────────────────────────────────
+# The ticket `message` is a JSON dump of the whole Zoho conversation: the user's incoming
+# mails AND our own replies/follow-ups. The LLM nodes should see all of it, but when we
+# look for another email/mobile to check for an iGOT account, only what the user wrote counts.
+
+# Sender's own contact fields in the ticket payload: the sender's email is already checked
+# first (state["email"]) and the contact phone is deliberately not checked.
+_SENDER_CONTACT_KEYS = {"email", "phone", "mobile"}
+
+# Where a user's reply starts quoting an earlier mail (ours), e.g.
+#   "On Mon, 21 Dec, 2026, 10:31 am Mission Karmayogi, <x@y.gov.in> wrote:"   (Gmail)
+#   "---- on Fri, 18 Dec 2026 10:16:25 +0530 "KB IGOT"<x@y.gov.in> wrote ----" (Zoho)
+# The address can wrap onto its own lines, so the header may span several lines.
+# "---------- Forwarded message ---------" does not match, so forwards are still read.
+# Anchored to the start of a line with `[ \t]*` (not `\s*`) so a long run of blank lines
+# cannot make the search quadratic.
+_QUOTED_REPLY_RE = re.compile(
+    r"^[ \t]*(?:On\s.{0,200}?\swrote:|-{2,}[ \t]*on\s.{0,200}?wrote[ \t]*-{2,})",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+
+
+def _strip_quoted_reply(text: str) -> str:
+    """The part of a user's mail above the quoted earlier mail."""
+    m = _QUOTED_REPLY_RE.search(text)
+    return text[:m.start()].rstrip() if m else text
+
+
+def _user_thread_texts(threads) -> list[str]:
+    """The user's own mails (role "user") from an `email_threads` list, each cut above any
+    quoted earlier mail. Our agent replies are skipped."""
+    return [
+        _strip_quoted_reply(str(thread.get("content") or ""))
+        for thread in threads or []
+        if isinstance(thread, dict) and thread.get("role") == "user"
+    ]
+
+
+def _user_texts(node) -> list[str]:
+    """Every string under `node` that the user wrote, in order: the `email_threads` come from
+    `_user_thread_texts`, the sender's own contact fields are skipped, other values are read as is."""
+    if isinstance(node, str):
+        return [_strip_quoted_reply(node)]
+    if isinstance(node, list):
+        return [text for item in node for text in _user_texts(item)]
+    if not isinstance(node, dict):
+        return []
+    texts: list[str] = []
+    for key, value in node.items():
+        if str(key).lower() in _SENDER_CONTACT_KEYS:
+            continue
+        texts += _user_thread_texts(value) if key == "email_threads" else _user_texts(value)
+    return texts
+
+
+def _user_authored_text(raw_message: str | None) -> str:
+    """Only the text the user wrote in the ticket, decoded, for finding contacts to check.
+
+    `raw_message` is normally `json.dumps` of the Zoho ticket, so a newline inside a mail is
+    the two characters backslash-n. A regex over that text glues the "n" onto the next email
+    ("<\\nmission@x.gov.in" -> "nmission@x.gov.in"), so the JSON is decoded first. From the
+    decoded ticket this keeps the user's incoming mails (role "user", cut above any quoted
+    earlier mail), the subject and the description; it drops our agent replies and the
+    sender's own email/phone fields. Anything that isn't a JSON object (plain text) is
+    returned unchanged. Never used to build LLM prompts.
+    """
+    if not raw_message:
+        return ""
+    try:
+        data = json.loads(raw_message)
+    except (TypeError, ValueError):
+        return raw_message
+    if not isinstance(data, dict):
+        return raw_message
+    return "\n".join(text for text in _user_texts(data) if text)
 
 
 class ContentRelatedSubgraph(BaseSubgraph):
@@ -239,7 +317,8 @@ class ContentRelatedSubgraph(BaseSubgraph):
     def _first_registered_body_contact(state: TicketState, checked: list) -> tuple[str, dict] | None:
         """First email — then mobile — in the ticket body that has an iGOT account, with its
         user record (appends each contact checked to `checked`). Raises when a lookup fails."""
-        message = state.get("message", "")
+        # Only what the user wrote: not our own replies, which the LLM nodes still see.
+        message = _user_authored_text(state.get("message", ""))
         candidates = _extract_body_emails(message, exclude=checked) + _extract_body_mobiles(message, exclude=checked)
         for candidate in candidates:
             user = find_registered_user(candidate)
