@@ -192,9 +192,9 @@ UNREGISTERED_HTML_BODY = (
 # ── LLM Models ────────────────────────────────────────────────────────────────
 
 # Define the models we use across the graph
-MODEL_LITE      = "gemini-2.5-flash"
-MODEL_REASONING = "gemini-3.5-flash"  # Set to flash for now, can be changed to gemini-1.5-pro or gemini-2.5-pro
-MODEL_NO_THINKING = "gemini-2.5-flash"
+MODEL_LITE      = "gemini-3.5-flash-lite"
+MODEL_REASONING = "gemini-3.8-flash"
+MODEL_NO_THINKING = "gemini-3.5-flash-lite"
 
 class GraphStage:
     JUNK_CLASSIFICATION = "junk_classification"
