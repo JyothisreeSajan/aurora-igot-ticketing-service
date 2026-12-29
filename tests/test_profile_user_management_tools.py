@@ -1381,12 +1381,51 @@ class TestAccessRevokedSop:
         start = flat.index("Covers users who see: \"Your access has been revoked")
         return flat[start:flat.index("SOP-P1 Profile Update")]
 
-    def test_routes_on_profile_status(self):
-        sop = self._sop()
+    @classmethod
+    def _step1(cls):
+        sop = cls._sop()
+        start = sop.index("STEP 1: [TOOL] get_user_transfer_request_details")
+        return sop[start:sop.index("REPLY 1 —", start)]
 
-        assert 'Route on profile_status' in sop
-        assert '"NOT-MY-USER"' in sop and '"VERIFIED"' in sop
-        assert 'Any other value, or missing' in sop
+    @classmethod
+    def _reply3(cls):
+        sop = cls._sop()
+        start = sop.index("MDO found -> REPLY 3")
+        return sop[start:sop.index("MDO not found (or no target organization id", start)]
+
+    def test_routes_on_profile_status_only_when_no_transfer_request(self):
+        step1 = self._step1()
+
+        assert "has_transfer_request = false -> route on profile_status" in step1
+        assert '"NOT-MY-USER"' in step1 and "-> REPLY 1" in step1
+        assert '"VERIFIED" -> REPLY 2' in step1
+        assert 'Any other value, or missing' in step1 and "-> REPLY 4" in step1
+
+    def test_pending_transfer_request_takes_priority_over_profile_status(self):
+        step1 = self._step1()
+
+        assert "has_transfer_request = true -> STEP 2, whatever the profile_status is" in step1
+        assert "NOT-MY-USER, VERIFIED, NOT-VERIFIED or missing" in step1
+        assert "never send REPLY 1, 2 or 4 to a user who has one" in step1
+
+    def test_pending_transfer_check_comes_before_profile_status_routing(self):
+        step1 = self._step1()
+
+        assert (
+            step1.index("has_transfer_request = true -> STEP 2")
+            < step1.index("has_transfer_request = false -> route on profile_status")
+        )
+
+    def test_verified_status_is_not_routed_to_reply_2_when_transfer_pending(self):
+        """Regression: a VERIFIED user with a pending Transfer Request used to
+        get REPLY 2 ('your organisation details have already been updated')."""
+        step1 = self._step1()
+
+        # REPLY 2 is only reachable from the has_transfer_request = false branch
+        false_branch = step1[step1.index("has_transfer_request = false"):]
+        true_branch = step1[:step1.index("has_transfer_request = false")]
+        assert '"VERIFIED" -> REPLY 2' in false_branch
+        assert "REPLY 2" not in true_branch.replace("REPLY 1, 2 or 4", "")
 
     def test_not_my_user_reply_with_transfer_request_steps(self):
         sop = self._sop()
@@ -1404,10 +1443,93 @@ class TestAccessRevokedSop:
     def test_transfer_request_submitted_reply_uses_target_org_mdo(self):
         sop = self._sop()
 
-        assert "will be reflected at your end once these are approved by the MDO Admin" in sop
-        assert "Department:" in sop and "MDO Leader Name:" in sop and "Email Id:" in sop
+        assert "STEP 2 (Transfer Request already raised, any profile_status)" in sop
         assert "search_organization(org_name=<transfer_dept_name>)" in sop
-        assert "never the user's own (revoked) organization" in sop
+        assert "never the user's own current organization" in sop
+        assert "get_mdo_details_by_org_id(org_id=<target organization id>)" in sop
+
+    def test_reply_3_wording_for_already_raised_transfer_request(self):
+        reply3 = self._reply3()
+
+        assert (
+            "We have checked your profile and confirmed that you have already raised a "
+            "Transfer Request to change your department."
+        ) in reply3
+        assert "only your department's MDO Admin is authorized to approve the Transfer Request" in reply3
+        assert (
+            "We request you to kindly contact the concerned MDO Admin for further assistance."
+        ) in reply3
+
+    def test_reply_3_mdo_details_block(self):
+        reply3 = self._reply3()
+
+        assert "MDO Details:" in reply3
+        assert (
+            "Organization: [transfer_org_name, or transfer_dept_name if transfer_org_name is empty]"
+        ) in reply3
+        assert "MDO Name: [mdo_admin_name]" in reply3
+        assert "Email: [mdo_admin_email]" in reply3
+        # block order: intro lines, then MDO Details, then the three fields
+        assert (
+            reply3.index("MDO Details:")
+            < reply3.index("Organization:")
+            < reply3.index("MDO Name:")
+            < reply3.index("Email:")
+        )
+
+    def test_reply_3_never_shares_the_mobile_number(self):
+        reply3 = self._reply3()
+
+        assert "do NOT include the Mobile number" in reply3
+        assert "[mdo_admin_mobile]" not in reply3
+        assert "Mobile:" not in reply3
+
+    def test_reply_3_drops_the_old_wording_and_labels(self):
+        reply3 = self._reply3()
+
+        assert "will be reflected at your end" not in reply3
+        assert "MDO Leader Name:" not in reply3
+        assert "Email Id:" not in reply3
+        assert "Department:" not in reply3
+
+    def test_reply_3_uses_masked_placeholders_only(self):
+        reply3 = self._reply3()
+
+        assert "copy the masked placeholder tokens exactly as returned" in reply3
+        assert "never invent, guess, or paraphrase a name/email yourself" in reply3
+
+    def test_mdo_not_found_falls_back_to_yp_spoc_then_escalates(self):
+        sop = self._sop()
+
+        assert "MDO not found (or no target organization id could be determined) -> STEP 3" in sop
+        assert "STEP 3: [TOOL] get_yp_am_details(ministry_or_state=<transfer_org_name" in sop
+        assert "YP/SPOC not found -> escalate=true" in sop
+
+    def test_outcome_table_covers_pending_transfer_for_any_profile_status(self):
+        sop = self._sop()
+
+        assert "Transfer Request raised (any profile status), MDO Admin found (REPLY 3) -> no ticket" in sop
+        assert "Transfer Request raised (any profile status), no MDO, YP/SPOC found -> no ticket" in sop
+        assert "Transfer Request raised (any profile status), neither MDO nor YP/SPOC -> ticket" in sop
+
+    def test_outcome_table_scopes_reply_1_2_4_to_no_transfer_request(self):
+        sop = self._sop()
+
+        assert "Not My User, no Transfer Request raised (REPLY 1) -> no ticket" in sop
+        assert "Profile verified, no Transfer Request raised (REPLY 2) -> no ticket" in sop
+        assert "Profile not verified, no Transfer Request raised (REPLY 4) -> no ticket" in sop
+
+    def test_prompt_still_formats(self):
+        """The prompt is run through str.format() by the subgraph — a stray
+        brace introduced by an SOP edit would break every Profile ticket."""
+        from app.core.utils.prompt_templates import PROFILE_USER_MANAGEMENT_SYSTEM_PROMPT
+
+        rendered = PROFILE_USER_MANAGEMENT_SYSTEM_PROMPT.format(
+            email="u@gov.in", main_category="profile_and_user_management"
+        )
+
+        assert "Assigned Category: profile_and_user_management" in rendered
+        assert "REPLY 3" in rendered
 
     def test_profile_not_verified_reply_uses_root_org_name_and_both_paths(self):
         sop = self._sop()

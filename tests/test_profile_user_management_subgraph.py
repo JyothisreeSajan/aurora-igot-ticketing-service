@@ -243,6 +243,86 @@ class TestDecideNodeDeadEndDetection:
         assert "escalation_reason" not in result
 
     @patch("app.core.graph.subgraphs.base_subgraph._llm")
+    def test_pending_transfer_chain_dead_end_uses_access_revoked_reason(self, mock_llm):
+        """Full SOP-A1 chain for a user whose pending Transfer Request carries
+        only a department name: transfer details -> org search -> MDO lookup ->
+        YP/SPOC fallback, with BOTH the MDO and YP/SPOC lookups failing. The
+        YP/SPOC failure must win, so the hand-off reason is the Access Revoked
+        one — not the generic 'No MDO Admin found' that a bare MDO failure
+        would give."""
+        _mock_llm_escalate(mock_llm, reason="no contact found")
+        subgraph = ProfileUserManagementSubgraph()
+        tool_results = [
+            _tool_result("get_user_transfer_request_details", {
+                "found": True, "profile_status": "VERIFIED", "has_transfer_request": True,
+                "transfer_dept_name": "Dept Demo - 8907", "transfer_root_org_id": None,
+            }),
+            _tool_result("search_organization", {"found": True, "org_id": "org-1"}),
+            _tool_result("get_mdo_details_by_org_id", {"found": False}),
+            _tool_result("get_yp_am_details", {"found": False}),
+        ]
+        state = {
+            "ticket_id": "t1", "email": "u@gov.in", "message": "msg",
+            "tool_results": tool_results, "retry_count": 3,
+        }
+
+        result = subgraph.decide_node(state)
+
+        assert result["resolution_draft"] == ""
+        assert result["confidence"] == 0.0
+        assert result["escalation_reason"].startswith("Access Revoked:")
+        assert "YP/SPOC" in result["escalation_reason"]
+
+    @patch("app.core.graph.subgraphs.base_subgraph._llm")
+    def test_pending_transfer_chain_with_mdo_found_is_not_a_dead_end(self, mock_llm):
+        """Same chain, but the target org HAS an MDO Admin: the model's REPLY 3
+        draft must reach the user untouched."""
+        _mock_llm_resolved(mock_llm)
+        subgraph = ProfileUserManagementSubgraph()
+        tool_results = [
+            _tool_result("get_user_transfer_request_details", {
+                "found": True, "profile_status": "VERIFIED", "has_transfer_request": True,
+                "transfer_dept_name": "Dept Demo - 8907", "transfer_root_org_id": None,
+            }),
+            _tool_result("search_organization", {"found": True, "org_id": "org-1"}),
+            _tool_result("get_mdo_details_by_org_id", {"found": True}),
+        ]
+        state = {
+            "ticket_id": "t1", "email": "u@gov.in", "message": "msg",
+            "tool_results": tool_results, "retry_count": 2,
+        }
+
+        result = subgraph.decide_node(state)
+
+        assert result["escalated_to_human"] is False
+        assert result["resolution_draft"] == "Here are the steps to update your profile."
+        assert "escalation_reason" not in result
+        assert "confidence" not in result or result["confidence"] != 0.0
+
+    @patch("app.core.graph.subgraphs.base_subgraph._llm")
+    def test_pending_transfer_chain_with_yp_spoc_found_is_not_a_dead_end(self, mock_llm):
+        """No MDO, but a YP/SPOC exists: STEP 3 resolves normally, no hand-off."""
+        _mock_llm_resolved(mock_llm)
+        subgraph = ProfileUserManagementSubgraph()
+        tool_results = [
+            _tool_result("get_user_transfer_request_details", {
+                "found": True, "profile_status": "VERIFIED", "has_transfer_request": True,
+            }),
+            _tool_result("get_mdo_details_by_org_id", {"found": False}),
+            _tool_result("get_yp_am_details", {"found": True}),
+        ]
+        state = {
+            "ticket_id": "t1", "email": "u@gov.in", "message": "msg",
+            "tool_results": tool_results, "retry_count": 3,
+        }
+
+        result = subgraph.decide_node(state)
+
+        assert result["escalated_to_human"] is False
+        assert result["resolution_draft"] != ""
+        assert "escalation_reason" not in result
+
+    @patch("app.core.graph.subgraphs.base_subgraph._llm")
     def test_successful_lookup_does_not_trigger_dead_end(self, mock_llm):
         """found=true for the same tools must NOT be mistaken for a dead end."""
         _mock_llm_resolved(mock_llm)
