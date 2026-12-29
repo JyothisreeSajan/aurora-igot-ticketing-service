@@ -41,11 +41,10 @@ logger = logging.getLogger(__name__)
 
 _llm = ChatGoogleGenerativeAI(model=get_llm_model(GraphStage.SUBGRAPH_PLANNING), temperature=0)
 
-# Separate LLM for the tool-calling execute loop — must use a NON-thinking model.
-# gemini-3.5-flash embeds a `thought_signature` in every tool call response;
-# LangChain strips that signature during message serialization, causing a Gemini
-# 400 on the next iteration. gemini-2.5-flash has no thinking capability at all,
-# so there is never a thought_signature to lose.
+# Separate LLM for the tool-calling execute loop.
+# Gemini 3.x models require each function call's `thought_signature` to be sent
+# back on the next turn. langchain-google-genai 2.1.12 drops it, so with a 3.x
+# model the second call of this loop fails with a 400.
 _llm_execute = ChatGoogleGenerativeAI(
     model=get_llm_model(GraphStage.SUBGRAPH_EXECUTION),
     temperature=0,

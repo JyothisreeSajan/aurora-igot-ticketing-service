@@ -376,8 +376,8 @@ class TokenTracker:
         Returns:
           {
             "by_model": {
-              "gemini-3.5-flash": {"prompt": int, "completion": int, "total": int, "calls": int},
-              "gemini-2.5-flash": {...},
+              "gemini-3.8-flash": {"prompt": int, "completion": int, "total": int, "calls": int},
+              "gemini-3.5-flash-lite": {...},
               ...
             }
           }

@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # LLM Settings
     GOOGLE_API_KEY: str | None = None
-    LLM_MODEL: str = "gemini-2.5-flash"
+    LLM_MODEL: str = "gemini-3.5-flash-lite"
 
     # ElasticSearch Settings
     ELASTICSEARCH_HOST: str | None = None

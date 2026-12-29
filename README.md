@@ -74,7 +74,7 @@ graph TD
     QG -->|Max Retries Exceeded| HQ
 
     MG --> ES["Elasticsearch\n(Ticket Store + Stage Tracking + Token Usage)"]
-    MG --> Gemini["Google Gemini\n(gemini-2.5-flash / gemini-3.5-flash)"]
+    MG --> Gemini["Google Gemini\n(gemini-3.5-flash-lite / gemini-3.8-flash)"]
     GR --> ES
 ```
 
@@ -170,7 +170,7 @@ aurora-agent/
 |---|---|---|
 | **Elasticsearch** | Datastore for ticket state, multi-turn history, lifecycle tracking, and token usage | 8.0+ |
 | **Apache Kafka** | Distributed message queue for asynchronous ticket ingestion and worker dispatch | 3.0+ |
-| **Google Gemini** | LLM for classification, multi-step planning, tool reasoning, and quality audit | `gemini-2.5-flash` / `gemini-3.5-flash` |
+| **Google Gemini** | LLM for classification, multi-step planning, tool reasoning, and quality audit | `gemini-3.5-flash-lite` / `gemini-3.8-flash` |
 | **iGOT Platform API** | Platform API for retrieving user profiles, course state, assessments, and enrollments | — |
 | **Zoho Desk** | CRM ticketing system (webhook ingestion & automated draft reply creation) | — |
 
